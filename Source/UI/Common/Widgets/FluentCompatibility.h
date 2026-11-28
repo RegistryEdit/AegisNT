@@ -1,8 +1,9 @@
 #pragma once
+#include "../RuntimeLanguage.h"
 
 #include <QApplication>
 #include <QDialog>
-#include <QFileDialog>
+#include "FluentFileDialog.h"
 #include <QHBoxLayout>
 #include <QKeySequenceEdit>
 #include <QPointer>
@@ -32,11 +33,6 @@ namespace AegisNT {
 inline QString FluentSurfaceStyle(bool Dark) {
   return QStringLiteral(
       "QDialog[FluentSurface=\"true\"] { background: %1; color: %2; }"
-      "QFileDialog QLabel { color: %2; }"
-      "QFileDialog QListView { background: %3; color: %2; border: 1px solid %4;"
-      " border-radius: 4px; selection-background-color: %6; }"
-      "QFileDialog QHeaderView::section { background: %1; color: %2;"
-      " border: none; border-bottom: 1px solid %4; padding: 6px; }"
       "QHeaderView[FluentHeader=\"true\"]::section { background: %1; color: %2;"
       " border: none; border-bottom: 1px solid %4; padding: 6px; }"
       "QKeySequenceEdit { background: %3; color: %2; border: 1px solid %4;"
@@ -51,11 +47,14 @@ inline QString FluentSurfaceStyle(bool Dark) {
       "QTreeView[FluentTree=\"true\"]::item:hover { background: %7; }"
       "QTreeView[FluentTree=\"true\"]::item:selected { background: %6; }"
       "QTreeView[FluentTree=\"true\"] QHeaderView::section { background: %1;"
-      " color: %2; border: none; border-bottom: 1px solid %4; padding: 6px; }")
+      " color: %2; border: none; border-bottom: 1px solid %4; padding: 6px; }"
+      "QDialog[ThemeBackdropEffectiveMaterial=\"3\"] QTreeView[FluentTree=\"true\"]"
+      " { background: %8; alternate-background-color: transparent; }")
       .arg(Dark ? "#202020" : "#f9f9f9", Dark ? "#ffffff" : "#1a1a1a",
            Dark ? "#2b2b2b" : "#ffffff", Dark ? "#454545" : "#d6d6d6",
            Theme::themeColor().name(), Dark ? "#3a3a3a" : "#e9e9e9",
-           Dark ? "#333333" : "#f3f3f3");
+           Dark ? "#333333" : "#f3f3f3",
+           Dark ? "rgba(27, 29, 34, 92)" : "rgba(249, 249, 251, 110)");
 }
 
 inline void ApplyCustomFluentStyle(QWidget *Widget, const QString &Light,
@@ -118,8 +117,7 @@ public:
   }
 };
 
-// Qt-owned file-dialog controls and delegates cannot be replaced without losing
-// their models. Register only native classes, leaving QFluent subclasses alone.
+// 为仍由 Qt 管理的基础控件注册样式，保留 QFluent 控件自身的绘制。
 class FluentCompatibilityFilter final : public QObject {
 public:
   using QObject::QObject;
@@ -168,7 +166,7 @@ public:
       return;
     }
     Widget->setProperty("FluentCompatibilityStyled", true);
-    // Native controls need the same selectors as their QFluent counterparts.
+    // 原生控件需要与对应 QFluent 控件相同的选择器。
     const auto Adapt = [Type](Fluent::ThemeMode Mode) {
       QString Qss = FluentStyleSheet(Type).content(Mode);
       for (const QString &Name : {QStringLiteral("PushButton"),
@@ -181,7 +179,7 @@ public:
                                  QStringLiteral("ListWidget"),
                                  QStringLiteral("TableView"),
                                  QStringLiteral("TableWidget")}) {
-        // Word boundaries avoid rewriting selectors already prefixed with Q.
+        // 使用单词边界，避免改写已经带 Q 前缀的选择器。
         Qss.replace(QRegularExpression("\\b" + Name + "\\b"), "Q" + Name);
       }
       return Qss;
@@ -276,54 +274,6 @@ private:
   }
 };
 
-class FluentFileDialog : public QFileDialog {
-public:
-  explicit FluentFileDialog(QWidget *Parent = nullptr, const QString &Caption = {},
-                             const QString &Directory = {}, const QString &Filter = {})
-      : QFileDialog(Parent, Caption, Directory, Filter) {
-    setOption(QFileDialog::DontUseNativeDialog);
-    setProperty("FluentSurface", true);
-    RegisterFluentSurface(this);
-    resize(800, 520);
-  }
-
-  static QString getOpenFileName(QWidget *Parent = nullptr, const QString &Caption = {},
-                                const QString &Directory = {}, const QString &Filter = {},
-                                QString *SelectedFilter = nullptr, Options OptionsValue = {}) {
-    return Choose(Parent, Caption, Directory, Filter, SelectedFilter,
-                  OptionsValue, ExistingFile, AcceptOpen);
-  }
-  static QString getSaveFileName(QWidget *Parent = nullptr, const QString &Caption = {},
-                                const QString &Directory = {}, const QString &Filter = {},
-                                QString *SelectedFilter = nullptr, Options OptionsValue = {}) {
-    return Choose(Parent, Caption, Directory, Filter, SelectedFilter,
-                  OptionsValue, AnyFile, AcceptSave);
-  }
-  static QString getExistingDirectory(QWidget *Parent = nullptr, const QString &Caption = {},
-                                     const QString &DirectoryValue = {},
-                                     Options OptionsValue = ShowDirsOnly) {
-    return Choose(Parent, Caption, DirectoryValue, {}, nullptr, OptionsValue,
-                  Directory, AcceptOpen);
-  }
-
-private:
-  static QString Choose(QWidget *Parent, const QString &Caption,
-                        const QString &DirectoryValue, const QString &Filter,
-                        QString *SelectedFilter, Options OptionsValue,
-                        FileMode Mode, AcceptMode Accept) {
-    FluentFileDialog Dialog(Parent, Caption, DirectoryValue, Filter);
-    Dialog.setOptions(OptionsValue | DontUseNativeDialog);
-    Dialog.setFileMode(Mode);
-    Dialog.setAcceptMode(Accept);
-    if (SelectedFilter && !SelectedFilter->isEmpty())
-      Dialog.selectNameFilter(*SelectedFilter);
-    if (Dialog.exec() != QDialog::Accepted || Dialog.selectedFiles().isEmpty())
-      return {};
-    if (SelectedFilter)
-      *SelectedFilter = Dialog.selectedNameFilter();
-    return Dialog.selectedFiles().constFirst();
-  }
-};
 
 inline void ShowFluentMessage(QWidget *Parent, const QString &Title,
                               const QString &Content) {
@@ -347,4 +297,4 @@ inline void ShowFluentMessage(QWidget *Parent, const QString &Title,
   Dialog.exec();
 }
 
-} // namespace AegisNT
+} // 命名空间 AegisNT

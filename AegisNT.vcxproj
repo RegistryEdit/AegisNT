@@ -37,12 +37,12 @@
   </ImportGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)' == 'Debug|x64'" Label="QtSettings">
     <QtInstall>D:\Qt\6.7.3\msvc2022_64</QtInstall>
-    <QtModules>core;gui;widgets;network</QtModules>
+    <QtModules>core;gui;widgets;network;opengl</QtModules>
     <QtBuildConfig>debug</QtBuildConfig>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)' == 'Release|x64'" Label="QtSettings">
     <QtInstall>D:\Qt\6.7.3\msvc2022_64</QtInstall>
-    <QtModules>core;gui;widgets;network</QtModules>
+    <QtModules>core;gui;widgets;network;opengl</QtModules>
     <QtBuildConfig>release</QtBuildConfig>
   </PropertyGroup>
   <Target Name="QtMsBuildNotFound" BeforeTargets="CustomBuild;ClCompile" Condition="!Exists('$(QtMsBuild)\qt.targets') or !Exists('$(QtMsBuild)\qt.props')">
@@ -137,8 +137,16 @@
     <!-- Implementations required by the QtMoc headers below. -->
     <ClCompile Include="Source\UI\Common\Base\PageBase.cpp" />
     <ClCompile Include="Source\UI\Common\Widgets\RefreshControl.cpp" />
+    <ClCompile Include="Source\UI\Common\RuntimeLanguage.cpp" />
+    <ClCompile Include="Source\UI\Common\Widgets\LiquidGlassRenderer.cpp" />
+    <ClCompile Include="Source\UI\Common\Widgets\FluentFileDialog.cpp" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="Source\UI\Common\Widgets\LiquidGlassFrame.h" />
+    <ClInclude Include="Source\UI\Common\Widgets\LiquidGlassRenderer.h" />
+    <ClInclude Include="Source\UI\Common\Widgets\ThemeShaders.h" />
+    <ClInclude Include="Source\UI\Common\Widgets\ThemeBackdrop.h" />
+    <ClInclude Include="Platform\LiquidGlassBackdrop.h" />
     <ClInclude Include="Source\AppContext.h" />
     <ClInclude Include="Source\UI\Pages\KernelResearch.h" />
     <!-- Core 层 -->

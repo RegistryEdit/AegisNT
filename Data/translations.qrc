@@ -3,5 +3,6 @@
   <qresource prefix="/translations">
     <file alias="en_US.json">en_US.json</file>
     <file alias="zh_CN.json">zh_CN.json</file>
+    <file alias="qtbase_zh_CN.qm">qtbase_zh_CN.qm</file>
   </qresource>
 </RCC>

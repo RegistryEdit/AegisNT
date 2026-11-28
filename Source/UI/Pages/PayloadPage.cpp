@@ -50,7 +50,7 @@ QWidget *CreatePayloadPage() {
   auto *GenerateLayout = GeneratePage->GetMainLayout();
   ConfigurePageLayout(GenerateLayout, 10);
 
-  auto *ModuleCard = new SimpleCardWidget;
+  auto *ModuleCard = new LiquidGlassCard;
   ModuleCard->setBorderRadius(5);
   auto *ModuleCardLayout = new QVBoxLayout(ModuleCard);
   ModuleCardLayout->setContentsMargins(14, 14, 14, 14);
@@ -74,7 +74,7 @@ QWidget *CreatePayloadPage() {
   ConfigureToolbarLayout(TopLayout, 10);
   TopLayout->addWidget(ModuleCard, 1);
 
-  auto *OptionsCard = new SimpleCardWidget;
+  auto *OptionsCard = new LiquidGlassCard;
   OptionsCard->setBorderRadius(5);
   auto *OptionsCardLayout = new QGridLayout(OptionsCard);
   OptionsCardLayout->setContentsMargins(14, 14, 14, 14);
@@ -148,13 +148,13 @@ QWidget *CreatePayloadPage() {
   const auto ShellState = std::make_shared<PayloadShellState>();
   ShellState->Page = ShellPage;
 
-  auto *ConnectionCard = new SimpleCardWidget;
+  auto *ConnectionCard = new LiquidGlassCard;
   ConnectionCard->setBorderRadius(5);
   ConnectionCard->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Maximum);
   auto *ConnectionLayout = new QHBoxLayout(ConnectionCard);
   ConnectionLayout->setContentsMargins(14, 14, 14, 14);
   ConnectionLayout->setSpacing(10);
-  auto *HostListCard = new SimpleCardWidget;
+  auto *HostListCard = new LiquidGlassCard;
   static_cast<SimpleCardWidget *>(HostListCard)->setBorderRadius(5);
   HostListCard->setMinimumWidth(250);
   auto *HostListLayout = new QVBoxLayout(HostListCard);

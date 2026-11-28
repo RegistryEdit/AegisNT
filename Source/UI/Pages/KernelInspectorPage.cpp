@@ -79,7 +79,7 @@ QWidget *CreateKernelInspectorPage() {
   const auto CreateActionGroup =
       [Accent](const QString &Title, const QString &Subtitle,
                std::initializer_list<PushButton *> Buttons) {
-        auto *Card = new SimpleCardWidget;
+        auto *Card = new LiquidGlassCard;
         Card->setBorderRadius(5);
         auto *CardLayout = new QVBoxLayout(Card);
         CardLayout->setContentsMargins(12, 12, 12, 12);
@@ -111,7 +111,7 @@ QWidget *CreateKernelInspectorPage() {
         return Card;
       };
 
-  auto *HeaderCard = new SimpleCardWidget;
+  auto *HeaderCard = new LiquidGlassCard;
   HeaderCard->setBorderRadius(5);
   auto *HeaderCardLayout = new QVBoxLayout(HeaderCard);
   HeaderCardLayout->setContentsMargins(14, 12, 14, 12);
@@ -148,7 +148,7 @@ QWidget *CreateKernelInspectorPage() {
   auto *TabSelector = new ComboBox;
   TabSelector->setMinimumWidth(220);
   auto *Pages = new QStackedWidget;
-  auto *Surface = new SimpleCardWidget;
+  auto *Surface = new LiquidGlassCard;
   Surface->setBorderRadius(5);
   auto *SurfaceLayout = new QVBoxLayout(Surface);
   SurfaceLayout->setContentsMargins(14, 12, 14, 14);
@@ -171,7 +171,7 @@ QWidget *CreateKernelInspectorPage() {
     auto *TabLayout = TabPage->GetMainLayout();
     ConfigureInspectorTabLayout(TabLayout);
 
-    auto *ControlCard = new SimpleCardWidget;
+    auto *ControlCard = new LiquidGlassCard;
     ControlCard->setBorderRadius(5);
     auto *ControlLayout = new QVBoxLayout(ControlCard);
     ControlLayout->setContentsMargins(14, 14, 14, 14);

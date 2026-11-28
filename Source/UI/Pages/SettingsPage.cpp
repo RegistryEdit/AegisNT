@@ -19,18 +19,20 @@ QWidget *CreateSettingsPage() {
   const auto AddSetting = [Layout](const QString &Title,
                                    const QString &Description,
                                    QWidget *Control) {
-    auto *Row = new QFrame;
+    auto *Row = new LiquidGlassFrame;
+    Row->EnableHighlight();
     Row->setObjectName("settingRow");
     Row->setMinimumHeight(64);
     auto *RowLayout = new QHBoxLayout(Row);
     RowLayout->setContentsMargins(16, 8, 16, 8);
     auto *TextLayout = new QVBoxLayout;
     TextLayout->setSpacing(2);
-    TextLayout->addWidget(MakeLabel(Title, 10, KTextPrimary, QFont::DemiBold));
-    TextLayout->addWidget(MakeLabel(Description, 9, KTextMuted));
+    TextLayout->addWidget(MakeLabel(Title, 12, KTextPrimary, QFont::DemiBold));
+    TextLayout->addWidget(MakeLabel(Description, 10, KTextMuted));
     RowLayout->addLayout(TextLayout, 1);
     RowLayout->addWidget(Control);
     Layout->addWidget(Row);
+    return Row;
   };
 
   AddSection("Language");
@@ -94,62 +96,62 @@ QWidget *CreateSettingsPage() {
                    });
 
   auto *ThemePreset = new ComboBox;
-  ThemePreset->addItems(
-      {"Default Blue", "Cyan", "Indigo", "Graphite", "Custom"});
+  for (const auto &Preset : BuiltInThemePresets())
+    ThemePreset->addItem(QString::fromLatin1(Preset.Label), QString::fromLatin1(Preset.Id));
+  ThemePreset->addItem("Custom", QString::fromLatin1(KCustomThemePreset));
   ThemePreset->setMinimumWidth(170);
-  const auto PresetIndexForId = [ThemePreset](const QString &PresetId) {
-    for (int Index = 0; Index < ThemePreset->count(); ++Index) {
-      if (ThemePreset->itemText(Index).compare("Default Blue",
-                                               Qt::CaseInsensitive) == 0 &&
-          PresetId == "default_blue")
-        return Index;
-      if (ThemePreset->itemText(Index).compare("Cyan", Qt::CaseInsensitive) ==
-              0 &&
-          PresetId == "cyan")
-        return Index;
-      if (ThemePreset->itemText(Index).compare("Indigo", Qt::CaseInsensitive) ==
-              0 &&
-          PresetId == "indigo")
-        return Index;
-      if (ThemePreset->itemText(Index).compare("Graphite",
-                                               Qt::CaseInsensitive) == 0 &&
-          PresetId == "graphite")
-        return Index;
-      if (ThemePreset->itemText(Index).compare("Custom", Qt::CaseInsensitive) ==
-              0 &&
-          PresetId == "custom")
-        return Index;
-    }
-    return 0;
-  };
-  const auto PresetIdForIndex = [ThemePreset](int Index) -> QString {
-    if (Index < 0 || Index >= ThemePreset->count())
-      return {};
-    const QString Text = ThemePreset->itemText(Index);
-    if (Text.compare("Default Blue", Qt::CaseInsensitive) == 0)
-      return "default_blue";
-    if (Text.compare("Cyan", Qt::CaseInsensitive) == 0)
-      return "cyan";
-    if (Text.compare("Indigo", Qt::CaseInsensitive) == 0)
-      return "indigo";
-    if (Text.compare("Graphite", Qt::CaseInsensitive) == 0)
-      return "graphite";
-    if (Text.compare("Custom", Qt::CaseInsensitive) == 0)
-      return "custom";
-    return {};
+  const auto PresetIndexForId = [ThemePreset](const QString &Id) {
+    return std::max(0, ThemePreset->findData(Id));
   };
   ThemePreset->setCurrentIndex(PresetIndexForId(
       NormalizeThemePresetId(
           ConfigurationValue("Theme", "Preset", KDefaultThemePreset)
               .toString())));
-  AddSetting("Preset theme", "Apply a predefined color theme.", ThemePreset);
+  AddSetting("Preset theme", "Apply a color palette or an animated theme.", ThemePreset);
+  auto *BackgroundMaterial = new ComboBox;
+  BackgroundMaterial->addItems({"Off", "Mica", "Acrylic", "Liquid glass"});
+  BackgroundMaterial->setCurrentIndex(
+      std::clamp(ConfigurationValue("Theme", "BackgroundMaterial",
+                                    KDefaultThemeBackgroundMaterial)
+                     .toInt(),
+                 0, 3));
+  BackgroundMaterial->setMinimumWidth(174);
+  auto *MaterialRow = AddSetting("Background material",
+             "Choose a Mica, Acrylic or Liquid glass background.",
+             BackgroundMaterial);
+  QObject::connect(BackgroundMaterial, &ComboBox::currentIndexChanged, Content,
+                   [Content, ThemeUiSyncing](int Index) {
+                     if (*ThemeUiSyncing)
+                       return;
+                     SetConfigurationValueTransient(
+                         "Theme", "BackgroundMaterial", Index);
+                     QueueThemeApply(Content->window(), true, true);
+                   });
+
+  auto *BackgroundAnimation = new SwitchButton;
+  BackgroundAnimation->setChecked(ConfigurationValue("Theme", "BackgroundAnimation", true).toBool());
+  auto *AnimationRow = AddSetting("Background animation", "Animate the selected theme.",
+                                  BackgroundAnimation);
+  const auto SyncShaderControls = [MaterialRow, AnimationRow] {
+    const bool Active = ConfiguredShaderStyle() != ThemeShaders::Style::Plain;
+    MaterialRow->setVisible(!Active);
+    AnimationRow->setVisible(Active);
+  };
+  SyncShaderControls();
+  QObject::connect(BackgroundAnimation, &SwitchButton::checkedChanged, Content,
+                   [Content, ThemeUiSyncing](bool Checked) {
+                     if (*ThemeUiSyncing)
+                       return;
+                     SetConfigurationValueTransient("Theme", "BackgroundAnimation", Checked);
+                     QueueThemeApply(Content->window(), true, true);
+                   });
   QObject::connect(
       ThemePreset, &ComboBox::currentIndexChanged, Content,
-      [Content, DarkMode, ThemePreset, PresetIdForIndex, PresetIndexForId,
+      [Content, DarkMode, ThemePreset, PresetIndexForId, SyncShaderControls,
        ThemeUiSyncing, SyncThemeColorButtons](int Index) {
         if (*ThemeUiSyncing)
           return;
-        const QString PresetId = PresetIdForIndex(Index);
+        const QString PresetId = ThemePreset->itemData(Index).toString();
         if (PresetId.isEmpty())
           return;
         if (PresetId == "custom") {
@@ -165,30 +167,11 @@ QWidget *CreateSettingsPage() {
         QJsonObject ThemeObject = ConfigurationSection("Theme");
         ApplyThemePreset(ThemeObject, PresetId, DarkMode->isChecked());
         Configuration.insert("Theme", ThemeObject);
+        SyncShaderControls();
         if (*SyncThemeColorButtons)
           (*SyncThemeColorButtons)();
         QueueThemeApply(Content->window(), true, true);
       });
-
-  auto *BackgroundMaterial = new ComboBox;
-  BackgroundMaterial->addItems({"Off", "Mica", "Acrylic"});
-  BackgroundMaterial->setCurrentIndex(
-      std::clamp(ConfigurationValue("Theme", "BackgroundMaterial",
-                                    KDefaultThemeBackgroundMaterial)
-                     .toInt(),
-                 0, 2));
-  BackgroundMaterial->setMinimumWidth(154);
-  AddSetting("Background material",
-             "Use the Windows Mica or Acrylic backdrop behind the theme.",
-             BackgroundMaterial);
-  QObject::connect(BackgroundMaterial, &ComboBox::currentIndexChanged, Content,
-                   [Content, ThemeUiSyncing](int Index) {
-                     if (*ThemeUiSyncing)
-                       return;
-                     SetConfigurationValueTransient(
-                         "Theme", "BackgroundMaterial", Index);
-                     QueueThemeApply(Content->window(), true, true);
-                   });
 
   auto *WallpaperControl = new QWidget;
   auto *WallpaperLayout = new QHBoxLayout(WallpaperControl);
@@ -370,7 +353,8 @@ QWidget *CreateSettingsPage() {
   };
 
   AddSection("Theme preview");
-  auto *PreviewCard = new QFrame;
+  auto *PreviewCard = new LiquidGlassFrame;
+  PreviewCard->EnableHighlight();
   PreviewCard->setObjectName("ThemePreviewCard");
   auto *PreviewLayout = new QVBoxLayout(PreviewCard);
   PreviewLayout->setContentsMargins(16, 16, 16, 16);
@@ -561,7 +545,7 @@ QWidget *CreateSettingsPage() {
       ResetTheme, &QPushButton::clicked, Content,
       [Content, DarkMode, ThemePreset, PresetIndexForId, BackgroundMaterial,
        WallpaperPath, ClearWallpaper, WallpaperMode, CornerRadius, FontScale,
-       Density, WallpaperOpacity, SyncThemeColorButtons, ThemeUiSyncing] {
+       Density, WallpaperOpacity, BackgroundAnimation, SyncShaderControls, SyncThemeColorButtons, ThemeUiSyncing] {
         QJsonObject ThemeObject = ConfigurationSection("Theme");
         ApplyDefaultThemeValues(ThemeObject, DarkMode->isChecked());
         ThemeObject.insert("WallpaperPath", "");
@@ -584,6 +568,8 @@ QWidget *CreateSettingsPage() {
                                KDefaultThemeBackgroundMaterial)
                 .toInt());
         ThemePreset->setCurrentIndex(PresetIndexForId("default_blue"));
+        BackgroundAnimation->setChecked(true);
+        SyncShaderControls();
         WallpaperPath->clear();
         ClearWallpaper->setEnabled(false);
         WallpaperMode->setCurrentIndex(0);

@@ -630,7 +630,7 @@ private:
   }
 
   QWidget *CreateDeviceControlCard() {
-    auto *Card = new SimpleCardWidget;
+    auto *Card = new LiquidGlassCard;
     Card->setBorderRadius(5);
     auto *Layout = new QVBoxLayout(Card);
     Layout->setContentsMargins(16, 14, 16, 14);

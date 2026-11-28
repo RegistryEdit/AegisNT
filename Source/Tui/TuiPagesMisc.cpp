@@ -70,18 +70,33 @@ std::string MiscHexColorText(const QColor &Color) {
   return MiscUtf8(Color.name(QColor::HexRgb).toUpper());
 }
 
-// 预设 id <-> 显示名（顺序与 GUI 的 ComboBox 一致）。
-const char *const MiscKPresetIds[] = {"default_blue", "cyan", "indigo",
-                                  "graphite", "custom"};
-const char *const MiscKPresetLabels[] = {"Default Blue", "Cyan", "Indigo",
-                                     "Graphite", "Custom"};
+std::string MiscPresetChoices(bool Ids) {
+  QStringList Choices;
+  for (const auto &Preset : BuiltInThemePresets())
+    Choices << QString::fromLatin1(Ids ? Preset.Id : Preset.Label);
+  return MiscUtf8(Choices.join(Ids ? "|" : " / "));
+}
 
-int MiscPresetIndexForId(const QString &Id) {
-  for (int Index = 0; Index < 5; ++Index) {
-    if (Id.compare(QLatin1String(MiscKPresetIds[Index]), Qt::CaseInsensitive) == 0)
-      return Index;
+const ThemePresetDefinition *MiscPresetChoice(const std::string &Value) {
+  const QString Text = MiscFromUtf8(Value).trimmed();
+  const auto &Presets = BuiltInThemePresets();
+  bool IsNumber = false;
+  const int Position = Text.toInt(&IsNumber);
+  if (IsNumber && Position >= 1 && Position <= int(Presets.size()))
+    return &Presets[Position - 1];
+  for (const auto &Preset : Presets) {
+    if (!Text.compare(QLatin1String(Preset.Id), Qt::CaseInsensitive) ||
+        !Text.compare(QLatin1String(Preset.Label), Qt::CaseInsensitive))
+      return &Preset;
   }
-  return 4; // Custom
+  return nullptr;
+}
+
+std::string MiscCurrentPresetLabel() {
+  const QString Id = ConfigurationValue("Theme", "Preset", KDefaultThemePreset).toString();
+  if (const auto *Preset = FindThemePreset(Id))
+    return Preset->Label;
+  return "Custom";
 }
 
 // ------------------------------------------------------------
@@ -212,7 +227,7 @@ public:
            }
            ApplyLanguage(MiscFromUtf8(Args.front()));
          }},
-        {"theme", "theme <default_blue|cyan|indigo|graphite>  (apply preset)",
+        {"theme", "theme <" + MiscPresetChoices(true) + ">  (apply preset)",
          [this](std::vector<std::string> Args) { CommandTheme(Args); }},
         {"color", "color <Key> <#RRGGBB>  (one of the 18 theme colors)",
          [this](std::vector<std::string> Args) { CommandColor(Args); }},
@@ -428,42 +443,23 @@ private:
                          : std::string("Light mode enabled.");
         });
 
-    Row("Preset theme", "Apply a predefined color theme.",
-        [] {
-          QString Id = NormalizeThemePresetId(
-              ConfigurationValue("Theme", "Preset", KDefaultThemePreset)
-                  .toString());
-          if (Id.isEmpty())
-            Id = QString::fromLatin1(KDefaultThemePreset);
-          return std::string(MiscKPresetLabels[MiscPresetIndexForId(Id)]);
-        },
+    Row("Preset theme", "Apply a color palette or an animated theme.",
+        MiscCurrentPresetLabel,
         [this]() {
-          QString Id = NormalizeThemePresetId(
-              ConfigurationValue("Theme", "Preset", KDefaultThemePreset)
-                  .toString());
-          if (Id.isEmpty())
-            Id = QString::fromLatin1(KDefaultThemePreset);
           MiscPushForm(
               Dialogs, "Preset theme",
-              {MiscFieldSpec{"Preset",
-                         TuiFieldKind::Text,
-                         MiscKPresetLabels[MiscPresetIndexForId(Id)],
-                         "Default Blue / Cyan / Indigo / Graphite",
-                         "Values: Default Blue, Cyan, Indigo, Graphite",
+              {MiscFieldSpec{"Preset", TuiFieldKind::Text, MiscCurrentPresetLabel(),
+                         MiscPresetChoices(false), "Values: " + MiscPresetChoices(true),
                          [](const std::string &Text) -> std::string {
-                           if (MiscMatchChoice(Text, MiscKPresetLabels, MiscKPresetIds, 4) <
-                               0)
-                             return "Choose a preset theme name.";
-                           return std::string();
+                           return MiscPresetChoice(Text) ? "" : "Choose a preset theme name.";
                          }}},
               [this](const std::vector<std::string> &Values) {
-                const int Picked =
-                    MiscMatchChoice(Values.at(0), MiscKPresetLabels, MiscKPresetIds, 4);
-                if (Picked < 0)
+                const auto *Preset = MiscPresetChoice(Values.at(0));
+                if (!Preset)
                   return;
                 QJsonObject ThemeObject = ConfigurationSection("Theme");
                 ApplyThemePreset(
-                    ThemeObject, QString::fromLatin1(MiscKPresetIds[Picked]),
+                    ThemeObject, QString::fromLatin1(Preset->Id),
                     ConfigurationValue("Theme", "DarkMode",
                                        KDefaultThemeDarkMode)
                         .toBool());
@@ -474,45 +470,59 @@ private:
               });
         });
 
-    Row("Background material",
-        "Use the Windows Mica or Acrylic backdrop behind the theme.",
-        [] {
-          static const char *const Names[] = {"Off", "Mica", "Acrylic"};
-          const int Index =
-              std::clamp(ConfigurationValue("Theme", "BackgroundMaterial",
-                                            KDefaultThemeBackgroundMaterial)
-                             .toInt(),
-                         0, 2);
-          return std::string(Names[Index]);
-        },
-        [this]() {
-          static const char *const Names[] = {"Off", "Mica", "Acrylic"};
-          const int Index =
-              std::clamp(ConfigurationValue("Theme", "BackgroundMaterial",
-                                            KDefaultThemeBackgroundMaterial)
-                             .toInt(),
-                         0, 2);
-          MiscPushForm(
-              Dialogs, "Background material",
-              {MiscFieldSpec{"Material", TuiFieldKind::Text, Names[Index],
-                         "Off / Mica / Acrylic", "Values: Off, Mica, Acrylic",
-                         [](const std::string &Text) -> std::string {
-                           if (MiscMatchChoice(Text, Names, nullptr, 3) < 0)
-                             return "Choose Off, Mica or Acrylic.";
-                           return std::string();
-                         }}},
-              [this](const std::vector<std::string> &Values) {
-                const int Picked =
-                    MiscMatchChoice(Values.at(0), Names, nullptr, 3);
-                if (Picked < 0)
-                  return;
-                SetConfigurationValueTransient("Theme", "BackgroundMaterial",
-                                               Picked);
-                SaveConfiguration();
-                MarkMutated();
-                NotifyStatus("Background material updated.");
-              });
-        });
+    if (ConfiguredShaderStyle() == ThemeShaders::Style::Plain) {
+      Row("Background material",
+          "Choose a Mica, Acrylic or Liquid glass background.",
+          [] {
+            static const char *const Names[] = {"Off", "Mica", "Acrylic",
+                                               "Liquid glass"};
+            const int Index =
+                std::clamp(ConfigurationValue("Theme", "BackgroundMaterial",
+                                              KDefaultThemeBackgroundMaterial)
+                               .toInt(),
+                           0, 3);
+            return std::string(Names[Index]);
+          },
+          [this]() {
+            static const char *const Names[] = {"Off", "Mica", "Acrylic",
+                                               "Liquid glass"};
+            const int Index =
+                std::clamp(ConfigurationValue("Theme", "BackgroundMaterial",
+                                              KDefaultThemeBackgroundMaterial)
+                               .toInt(),
+                           0, 3);
+            MiscPushForm(
+                Dialogs, "Background material",
+                {MiscFieldSpec{"Material", TuiFieldKind::Text, Names[Index],
+                           "Off / Mica / Acrylic / Liquid glass",
+                           "Values: Off, Mica, Acrylic, Liquid glass",
+                           [](const std::string &Text) -> std::string {
+                             if (MiscMatchChoice(Text, Names, nullptr, 4) < 0)
+                               return "Choose Off, Mica, Acrylic or Liquid glass.";
+                             return std::string();
+                           }}},
+                [this](const std::vector<std::string> &Values) {
+                  const int Picked =
+                      MiscMatchChoice(Values.at(0), Names, nullptr, 4);
+                  if (Picked < 0)
+                    return;
+                  SetConfigurationValueTransient("Theme", "BackgroundMaterial",
+                                                 Picked);
+                  SaveConfiguration();
+                  MarkMutated();
+                  NotifyStatus("Background material updated.");
+                });
+          });
+    } else {
+      AddToggleRow("Background animation", "Animate the selected theme.",
+          [] { return ConfigurationValue("Theme", "BackgroundAnimation", true).toBool(); },
+          [](bool Enabled) {
+            SetConfigurationValue("Theme", "BackgroundAnimation", Enabled);
+            MarkMutated();
+            return std::string();
+          },
+          [](bool Enabled) { return Enabled ? "Background animation enabled." : "Background animation paused."; });
+    }
 
     Row("Wallpaper",
         "Display a local image behind the window background and panels.",
@@ -1217,7 +1227,7 @@ private:
 
   void CommandTheme(const std::vector<std::string> &Args) {
     if (Args.empty()) {
-      Notify("Usage: theme <default_blue|cyan|indigo|graphite>",
+      Notify("Usage: theme <" + MiscPresetChoices(true) + ">",
              NoticeKind::Warning);
       return;
     }

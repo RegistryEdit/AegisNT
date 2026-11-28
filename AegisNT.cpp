@@ -173,6 +173,9 @@
 #include "Source/UI/Common/Widgets/DebouncedSearchEdit.h"
 #include "Source/UI/Common/Widgets/FluentCompatibility.h"
 #include "Source/UI/Common/Widgets/FluentTitleBar.h"
+#include "Source/UI/Common/Widgets/LiquidGlassFrame.h"
+#include "Source/UI/Common/Widgets/ThemeBackdrop.h"
+#include "Platform/LiquidGlassBackdrop.h"
 #include "Source/UI/Pages/KernelResearch.h"
 #include "Source/UI/Pages/HandleAccessData.h"
 #include "Source/UI/Pages/PageFactory.h"
@@ -1013,7 +1016,8 @@ void ShowLaunchAsDialog(QWidget *Parent);
 
 FluentLabelBase *MakeLabel(const QString &Text, int PixelSize,
                            const QColor &Color, QFont::Weight Weight) {
-  auto *Label = new FluentLabelBase(Text, PixelSize, Weight);
+  auto *Label = new FluentLabelBase(QString(), PixelSize, Weight);
+  AegisNT::SetLocalizedText(Label, Text);
   QColor EffectiveColor = Color;
   if (Color == KTextPrimary) {
     Label->setProperty("TextRole", "Primary");
@@ -1263,12 +1267,12 @@ void InstallFluentScrollBar(QAbstractScrollArea *Area,
   OverlayScrollBar->setAnimationEnabled(true);
 }
 
-class InformationItem final : public SimpleCardWidget {
+class InformationItem final : public LiquidGlassCard {
 public:
   InformationItem(Fluent::IconType Glyph, const QString &Title,
                   const QString &Description, const QString &Value,
                   QWidget *Parent = nullptr)
-      : SimpleCardWidget(Parent) {
+      : LiquidGlassCard(Parent) {
     setBorderRadius(8);
     setMinimumHeight(88);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
@@ -1345,11 +1349,11 @@ public:
   }
 };
 
-class InformationBadge final : public SimpleCardWidget {
+class InformationBadge final : public LiquidGlassCard {
 public:
   InformationBadge(const QString &Caption, const QString &Value,
                    QWidget *Parent = nullptr)
-      : SimpleCardWidget(Parent) {
+      : LiquidGlassCard(Parent) {
     setBorderRadius(8);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
 
@@ -1365,12 +1369,12 @@ public:
   }
 };
 
-class InformationNoticeCard final : public SimpleCardWidget {
+class InformationNoticeCard final : public LiquidGlassCard {
 public:
   InformationNoticeCard(Fluent::IconType Glyph, const QString &Title,
                         const QString &Content, const QColor &Color,
                         QWidget *Parent = nullptr)
-      : SimpleCardWidget(Parent) {
+      : LiquidGlassCard(Parent) {
     setBorderRadius(8);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
 
@@ -1745,12 +1749,12 @@ private:
   QString CenterText;
 };
 
-class PerformanceDashboardCard final : public SimpleCardWidget {
+class PerformanceDashboardCard final : public LiquidGlassCard {
 public:
   PerformanceDashboardCard(Fluent::IconType Glyph, const QString &Title,
                            const QString &Description,
                            QWidget *Parent = nullptr)
-      : SimpleCardWidget(Parent) {
+      : LiquidGlassCard(Parent) {
     setBorderRadius(8);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 
@@ -2123,10 +2127,21 @@ public:
 
 protected:
   void mousePressEvent(QMouseEvent *Event) override {
-    if (Event->button() == Qt::LeftButton && windowHandle())
-      windowHandle()->startSystemMove();
-    QFrame::mousePressEvent(Event);
+    if (Event->button() != Qt::LeftButton)
+      return QFrame::mousePressEvent(Event);
+    DragOffset = Event->globalPosition().toPoint() - window()->frameGeometry().topLeft();
+    Event->accept();
   }
+
+  void mouseMoveEvent(QMouseEvent *Event) override {
+    if (!Event->buttons().testFlag(Qt::LeftButton))
+      return QFrame::mouseMoveEvent(Event);
+    window()->move(Event->globalPosition().toPoint() - DragOffset);
+    Event->accept();
+  }
+
+private:
+  QPoint DragOffset;
 };
 
 QFrame *CreateDialogTitleBar(QDialog *Dialog, const QString &Title) {
@@ -2138,6 +2153,7 @@ QFrame *CreateDialogTitleBar(QDialog *Dialog, const QString &Title) {
   Layout->setContentsMargins(14, 0, 0, 0);
   Layout->setSpacing(0);
   auto *TitleLabel = MakeLabel(Title, 11, KTextPrimary, QFont::Normal);
+  TitleLabel->setAttribute(Qt::WA_TransparentForMouseEvents);
   TitleLabel->setContentsMargins(2, 0, 12, 0);
   TitleLabel->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
   Layout->addWidget(TitleLabel);
@@ -2278,6 +2294,12 @@ void ShowLaunchAsDialog(QWidget *Parent) {
   Executable->setPlaceholderText("Select an executable");
   auto *Arguments = new LineEdit;
   Arguments->setPlaceholderText("Arguments (currently unsupported)");
+  for (auto *Edit : {Executable, Arguments}) {
+    const QString Hint = TranslateText(Edit->placeholderText());
+    const QMargins Margins = Edit->textMargins();
+    Edit->setMinimumWidth(Edit->fontMetrics().horizontalAdvance(Hint) +
+                          Margins.left() + Margins.right() + 32);
+  }
   auto *FullPrivileges = new CheckBox("Enable Full Privileges");
   auto *Browse = MakeButton("Browse");
 
@@ -2383,7 +2405,7 @@ public:
     const QString User =
         QProcessEnvironment::systemEnvironment().value("USERNAME", "Unknown");
 
-    auto *Hero = new SimpleCardWidget;
+    auto *Hero = new LiquidGlassCard;
     Hero->setBorderRadius(10);
     Hero->setMinimumHeight(150);
     auto *HeroLayout = new QHBoxLayout(Hero);
@@ -2438,7 +2460,7 @@ public:
     HeroHostLayout->addWidget(Hero);
     Layout->addWidget(HeroHost);
 
-    auto *OverviewCard = new SimpleCardWidget;
+    auto *OverviewCard = new LiquidGlassCard;
     OverviewCard->setBorderRadius(10);
     OverviewCard->setMinimumHeight(248);
     auto *OverviewLayout = new QHBoxLayout(OverviewCard);
@@ -2484,7 +2506,7 @@ public:
                "Pre-flight items required by kernel-assisted features and "
                "traffic monitoring.");
 
-    auto *RuntimeCard = new SimpleCardWidget;
+    auto *RuntimeCard = new LiquidGlassCard;
     RuntimeCard->setBorderRadius(10);
     auto *RuntimeLayout = new QVBoxLayout(RuntimeCard);
     RuntimeLayout->setContentsMargins(16, 16, 16, 16);
@@ -2525,7 +2547,7 @@ public:
     AddSection("Performance dashboards",
                "Live system load sampled every second. Collapse any card to "
                "fold all four together.");
-    auto *DashboardSurface = new SimpleCardWidget;
+    auto *DashboardSurface = new LiquidGlassCard;
     DashboardSurface->setBorderRadius(10);
     auto *DashboardSurfaceLayout = new QVBoxLayout(DashboardSurface);
     DashboardSurfaceLayout->setContentsMargins(16, 16, 16, 16);
@@ -2577,7 +2599,7 @@ public:
     AddSection("Hardware profile",
                "Firmware, processor, graphics, and storage details detected "
                "from the current machine.");
-    auto *HardwareCard = new SimpleCardWidget;
+    auto *HardwareCard = new LiquidGlassCard;
     HardwareCard->setBorderRadius(10);
     auto *HardwareLayout = new QGridLayout(HardwareCard);
     HardwareLayout->setContentsMargins(16, 16, 16, 16);
@@ -2623,7 +2645,7 @@ public:
         QDateTime::currentDateTime().addMSecs(-static_cast<qint64>(UptimeMs));
     AddSection("Software profile", "Operating system, boot state, and current "
                                    "process runtime information.");
-    auto *SoftwareCard = new SimpleCardWidget;
+    auto *SoftwareCard = new LiquidGlassCard;
     SoftwareCard->setBorderRadius(10);
     auto *SoftwareLayout = new QGridLayout(SoftwareCard);
     SoftwareLayout->setContentsMargins(16, 16, 16, 16);
@@ -3082,6 +3104,8 @@ static UINT QtKeyToVirtualKey(int QtKey) {
 class AegisNTWindow final : public QWidget {
 public:
   AegisNTWindow() {
+    // 在创建 HWND 前启用 alpha；透明像素必须交由桌面合成器处理。
+    setAttribute(Qt::WA_TranslucentBackground);
     setAttribute(Qt::WA_DontCreateNativeAncestors);
     // 无边框窗口：通过 QWK 窗口代理接管系统标题栏，自绘标题栏实现拖动/缩放。
     WindowAgent = new QWK::WidgetWindowAgent(this);
@@ -3228,36 +3252,67 @@ protected:
 
   void paintEvent(QPaintEvent *Event) override {
     QWidget::paintEvent(Event);
-    // WA_NoSystemBackground 禁用了 backing store 的自动擦除。先替换旧像素，
+    // WA_NoSystemBackground 禁用了后备存储的自动擦除。先替换旧像素，
     // 再绘制壁纸与子控件；SourceOver 的透明填充无法清除上一帧的文字/页面。
     QPainter Painter(this);
     Painter.setCompositionMode(QPainter::CompositionMode_Source);
-    Painter.fillRect(rect(),
-                     property("ThemeBackdropEffectiveMaterial").toInt() != 0
-                         ? QColor(Qt::transparent)
-                         : palette().color(QPalette::Window));
+    Painter.fillRect(rect(), WindowBackdropFill(this));
     Painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
-    // 壁纸参数按配置代数缓存，避免每次 paint 走 QJson 查找。
+    const int EffectiveMaterial = property("ThemeBackdropEffectiveMaterial").toInt();
+    const bool Glass = EffectiveMaterial == 3;
+    // 壁纸参数按配置代数缓存，避免每次绘制走 QJson 查找。
     const int Generation = CurrentConfigurationGeneration();
-    if (Generation != CachedWallpaperGeneration) {
+    const bool WallpaperConfigChanged = Generation != CachedWallpaperGeneration;
+    bool WallpaperOpacityChanged = false;
+    if (WallpaperConfigChanged) {
       CachedWallpaperGeneration = Generation;
       CachedWallpaperPathValue =
           ConfigurationValue("Theme", "WallpaperPath", "").toString();
       CachedWallpaperModeValue = std::clamp(
           ConfigurationValue("Theme", "WallpaperMode", 0).toInt(), 0, 3);
-      CachedWallpaperOpacityValue =
+      const double Opacity =
           std::clamp(ConfigurationValue("Theme", "WallpaperOpacity",
                                         KDefaultThemeWallpaperOpacity)
                          .toInt(),
                      5, 100) /
           100.0;
+      WallpaperOpacityChanged = !qFuzzyCompare(CachedWallpaperOpacityValue, Opacity);
+      CachedWallpaperOpacityValue = Opacity;
     }
-    if (CachedWallpaperPathValue.isEmpty())
-      return;
-    if (CachedWallpaperPath != CachedWallpaperPathValue ||
+    const bool NeedsWallpaperCache =
+        CachedWallpaperPath != CachedWallpaperPathValue ||
         CachedWallpaperMode != CachedWallpaperModeValue ||
-        CachedWallpaperSize != size())
+        CachedWallpaperSize != size() ||
+        !qFuzzyCompare(CachedWallpaperDpr, devicePixelRatioF());
+    if (NeedsWallpaperCache)
       RebuildWallpaperCache(CachedWallpaperPathValue, CachedWallpaperModeValue);
+    else if (WallpaperOpacityChanged || CachedGlassBackdropMaterial != EffectiveMaterial ||
+             CachedGlassBaseColor != property("LiquidGlassBaseColor").value<QColor>() ||
+             CachedGlassAccentColor != property("LiquidGlassAccentColor").value<QColor>() ||
+             CachedGlassDarkMode != property("LiquidGlassDarkMode").toBool() ||
+             CachedGlassNativeSupported != property("ThemeBackdropSupported").toBool())
+      UpdateGlassWallpaper();
+    if (auto *Backdrop = ThemeBackdrop::For(this))
+      Backdrop->Paint(Painter);
+    if (Glass) {
+      if (property("LiquidGlassHasWallpaper").toBool()) {
+        LiquidGlass::LensParameters Lens;
+        Lens.Size = size();
+        Lens.Dpr = devicePixelRatioF();
+        Lens.Radius = 10;
+        Lens.Dark = property("LiquidGlassDarkMode").toBool();
+        Lens.Tint = Lens.Dark ? QColor(18, 19, 23, 20) : QColor(245, 245, 247, 20);
+        Lens.Accent = property("LiquidGlassAccentColor").value<QColor>();
+        const QImage Film = LiquidGlass::RenderLens(Lens, CachedGlassWallpaper);
+        if (!Film.isNull())
+          Painter.drawImage(QPointF(0, 0), Film);
+        else
+          Painter.drawPixmap(0, 0, CachedGlassWallpaper);
+      } else {
+        Painter.drawPixmap(0, 0, CachedGlassWallpaper);
+      }
+      return;
+    }
     if (WallpaperSource.isNull())
       return;
 
@@ -3283,7 +3338,7 @@ protected:
       CachedBackdropMaterial = std::clamp(
           ConfigurationValue("Theme", "BackgroundMaterial",
                              KDefaultThemeBackgroundMaterial).toInt(),
-          0, 2);
+          0, 3);
     }
     if (CachedBackdropMaterial != 0)
       ScheduleBackdropRefresh(this);
@@ -3372,7 +3427,9 @@ private:
   }
 
   void RebuildWallpaperCache(const QString &Path, int Mode) {
-    if (CachedWallpaperPath != Path || WallpaperSource.isNull()) {
+    if (Path.isEmpty()) {
+      WallpaperSource = QPixmap();
+    } else if (CachedWallpaperPath != Path || WallpaperSource.isNull()) {
       QImageReader Reader(Path);
       Reader.setAutoTransform(true);
       Reader.setDecideFormatFromContent(true);
@@ -3385,27 +3442,69 @@ private:
     CachedWallpaperPath = Path;
     CachedWallpaperMode = Mode;
     CachedWallpaperSize = size();
+    CachedWallpaperDpr = devicePixelRatioF();
     CachedWallpaper = QPixmap();
-    if (WallpaperSource.isNull() || Mode == 3 || size().isEmpty())
+    if (WallpaperSource.isNull() || Mode == 3 || size().isEmpty()) {
+      UpdateGlassWallpaper();
       return;
-    if (Mode == 2)
-      CachedWallpaper = WallpaperSource.scaled(size(), Qt::IgnoreAspectRatio,
+    }
+    const QSize DeviceSize = (QSizeF(size()) * CachedWallpaperDpr).toSize();
+    if (Mode == 2) {
+      CachedWallpaper = WallpaperSource.scaled(DeviceSize, Qt::IgnoreAspectRatio,
                                                Qt::SmoothTransformation);
-    else {
+      CachedWallpaper.setDevicePixelRatio(CachedWallpaperDpr);
+    } else {
       const Qt::AspectRatioMode RatioMode =
           Mode == 1 ? Qt::KeepAspectRatio : Qt::KeepAspectRatioByExpanding;
-      const QPixmap Scaled =
-          WallpaperSource.scaled(size(), RatioMode, Qt::SmoothTransformation);
-      CachedWallpaper = QPixmap(size());
+      QPixmap Scaled =
+          WallpaperSource.scaled(DeviceSize, RatioMode, Qt::SmoothTransformation);
+      Scaled.setDevicePixelRatio(CachedWallpaperDpr);
+      CachedWallpaper = QPixmap(DeviceSize);
+      CachedWallpaper.setDevicePixelRatio(CachedWallpaperDpr);
       CachedWallpaper.fill(Qt::transparent);
       QPainter Painter(&CachedWallpaper);
-      Painter.drawPixmap((width() - Scaled.width()) / 2,
-                         (height() - Scaled.height()) / 2, Scaled);
+      const QSizeF LogicalSize = Scaled.deviceIndependentSize();
+      Painter.drawPixmap(QPointF((width() - LogicalSize.width()) / 2,
+                                 (height() - LogicalSize.height()) / 2), Scaled);
     }
+    UpdateGlassWallpaper();
+  }
+
+  void UpdateGlassWallpaper() {
+    QPixmap Background;
+    CachedGlassBackdropMaterial = property("ThemeBackdropEffectiveMaterial").toInt();
+    CachedGlassBaseColor = property("LiquidGlassBaseColor").value<QColor>();
+    CachedGlassAccentColor = property("LiquidGlassAccentColor").value<QColor>();
+    CachedGlassDarkMode = property("LiquidGlassDarkMode").toBool();
+    CachedGlassNativeSupported = property("ThemeBackdropSupported").toBool();
+    const bool Glass = CachedGlassBackdropMaterial == 3;
+    if ((Glass || !WallpaperSource.isNull()) && !size().isEmpty()) {
+      const qreal Dpr = devicePixelRatioF();
+      Background = QPixmap((QSizeF(size()) * Dpr).toSize());
+      Background.setDevicePixelRatio(Dpr);
+      Background.fill(Qt::transparent);
+      QPainter Painter(&Background);
+      if (Glass) {
+        if (!property("ThemeBackdropSupported").toBool())
+          Painter.fillRect(rect(), property("LiquidGlassBaseColor").value<QColor>());
+        LiquidGlass::PaintBackdrop(Painter, rect(), property("LiquidGlassBaseColor").value<QColor>(),
+                                   property("LiquidGlassAccentColor").value<QColor>(),
+                                   property("LiquidGlassDarkMode").toBool());
+      }
+      Painter.setOpacity(CachedWallpaperOpacityValue);
+      if (CachedWallpaperModeValue == 3)
+        Painter.drawTiledPixmap(rect(), WallpaperSource);
+      else if (!CachedWallpaper.isNull())
+        Painter.drawPixmap(0, 0, CachedWallpaper);
+    }
+    CachedGlassWallpaper = Background;
+    setProperty("LiquidGlassHasWallpaper", !WallpaperSource.isNull());
+    setProperty("LiquidGlassWallpaper", Background);
+    LiquidGlass::RefreshSurfaces(this);
   }
 
   QWidget *CreateSidebar() {
-    auto *Sidebar = new QFrame;
+    auto *Sidebar = new LiquidGlassFrame;
     Sidebar->setObjectName("Sidebar");
     Sidebar->setFixedWidth(KSidebarWidth);
     auto *Layout = new QVBoxLayout(Sidebar);
@@ -3529,8 +3628,8 @@ private:
         "LanguageOriginal_text", AegisNT::PageDefinitions()[Index].Subtitle);
     TitleLabelWidget->setText(AegisNT::PageDefinitions()[Index].Title);
     SubtitleLabelWidget->setText(AegisNT::PageDefinitions()[Index].Subtitle);
-    TranslateObject(TitleLabelWidget);
-    TranslateObject(SubtitleLabelWidget);
+    TranslateObjectTree(TitleLabelWidget);
+    TranslateObjectTree(SubtitleLabelWidget);
     PageStack->setCurrentIndex(Index, Animate && WasLoaded, 120, false);
     // 页面切换只更新内容，不重新设置窗口级 DWM 材质。
   }
@@ -3560,12 +3659,8 @@ private:
     TrayIcon->setIcon(Icon);
     TrayIcon->setToolTip("AegisNT");
 
-    // QSystemTrayIcon 在 Windows 上会把上下文菜单交给 Shell 原生弹出。
-    // RoundMenu 是 QFluent 的自绘菜单，依赖普通 QWidget 的 popup/动画流程；
-    // 绑定到托盘后 Shell 只会保留首项并把列表裁成一行（见托盘右键截图）。
-    // 托盘菜单必须使用原生 QMenu，应用内的 RoundMenu 不受影响。
-    auto *TrayMenu = new QMenu(this);
-    TrayMenu->setTitle("AegisNT");
+    // Shell 只通知托盘激活；让 Qt 在工作区内弹出完整的 Fluent 菜单。
+    auto *TrayMenu = new RoundMenu("AegisNT", this);
     auto *RestoreAction = new QAction("Restore", TrayMenu);
     auto *HideAction = new QAction("Hide", TrayMenu);
     auto *ExitAction = new QAction("Exit", TrayMenu);
@@ -3581,13 +3676,14 @@ private:
       qApp->quit();
     });
     connect(TrayIcon, &QSystemTrayIcon::activated, this,
-            [this](QSystemTrayIcon::ActivationReason Reason) {
-              if (Reason == QSystemTrayIcon::Trigger ||
+            [this, TrayMenu](QSystemTrayIcon::ActivationReason Reason) {
+              if (Reason == QSystemTrayIcon::Context) {
+                TrayMenu->exec(QCursor::pos(), false);
+              } else if (Reason == QSystemTrayIcon::Trigger ||
                   Reason == QSystemTrayIcon::DoubleClick)
                 RestoreFromTray();
             });
 
-    TrayIcon->setContextMenu(TrayMenu);
     TrayIcon->show();
   }
 
@@ -3677,9 +3773,16 @@ private:
   QString CachedWallpaperPath;
   int CachedWallpaperMode = -1;
   QSize CachedWallpaperSize;
+  qreal CachedWallpaperDpr = 0.0;
   QPixmap WallpaperSource;
   QPixmap CachedWallpaper;
   int CachedWallpaperGeneration = -1;
+  int CachedGlassBackdropMaterial = -1;
+  QPixmap CachedGlassWallpaper;
+  QColor CachedGlassBaseColor;
+  QColor CachedGlassAccentColor;
+  bool CachedGlassDarkMode = false;
+  bool CachedGlassNativeSupported = false;
   QString CachedWallpaperPathValue;
   int CachedWallpaperModeValue = 0;
   double CachedWallpaperOpacityValue =
@@ -3820,6 +3923,7 @@ int main(int Argc, char *Argv[]) {
               "zh_CN"
           ? "zh_CN"
           : "en_US";
+  ApplyApplicationLanguage(ActiveLanguage);
   LanguageFilter = new RuntimeLanguageFilter(&Application);
   Application.installEventFilter(LanguageFilter);
   QObject::connect(&Application, &QCoreApplication::aboutToQuit,

@@ -214,6 +214,7 @@ struct ThemePresetDefinition {
   const char *Label;
   ThemePalette Light;
   ThemePalette Dark;
+  ThemeShaders::Style Shader = ThemeShaders::Style::Plain;
 };
 
 constexpr bool KDefaultThemeDarkMode = false;
@@ -259,8 +260,8 @@ const ThemePalette &DefaultThemePalette(bool DarkMode) {
   return DarkMode ? DefaultDarkThemePalette() : DefaultLightThemePalette();
 }
 
-const std::array<ThemePresetDefinition, 4> &BuiltInThemePresets() {
-  static const std::array<ThemePresetDefinition, 4> Presets{{
+const std::array<ThemePresetDefinition, 7> &BuiltInThemePresets() {
+  static const std::array<ThemePresetDefinition, 7> Presets{{
       {"default_blue",
        "Default Blue",
        DefaultLightThemePalette(),
@@ -307,6 +308,48 @@ const std::array<ThemePresetDefinition, 4> &BuiltInThemePresets() {
         QColor("#212730"), QColor("#2C3440"), QColor("#252C36"),
         QColor("#EFF3F8"), QColor("#95A2B4"), QColor("#FFFFFF"),
         QColor("#FF6B5E"), QColor("#FFB347"), QColor("#39C98A")}},
+      {"aurora", "Aurora",
+       {QColor("#176F69"), QColor("#205F66"), QColor("#104E50"),
+        QColor("#E7F3F4"), QColor("#F1F9F8"), QColor("#F8FCFC"),
+        QColor("#DBEAEF"), QColor("#F7FCFC"), QColor("#F3FAFA"),
+        QColor("#F8FCFC"), QColor("#AFCACB"), QColor("#C4DBDA"),
+        QColor("#183137"), QColor("#435F66"), QColor("#FFFFFF"),
+        QColor("#AC3937"), QColor("#805409"), QColor("#286A46")},
+       {QColor("#6DDCC5"), QColor("#91E8D4"), QColor("#54BEAA"),
+        QColor("#182238"), QColor("#1F3044"), QColor("#2B3B51"),
+        QColor("#19283B"), QColor("#243549"), QColor("#1E2D40"),
+        QColor("#26384D"), QColor("#425770"), QColor("#34475F"),
+        QColor("#F0FAFC"), QColor("#B0C7D2"), QColor("#102A31"),
+        QColor("#FF827A"), QColor("#F2BD76"), QColor("#70CFA1")},
+       ThemeShaders::Style::Aurora},
+      {"silk", "Silk",
+       {QColor("#8A4F3D"), QColor("#784232"), QColor("#673529"),
+        QColor("#F3EBE3"), QColor("#FBF5ED"), QColor("#FFF9F0"),
+        QColor("#E8DCD4"), QColor("#FDF7F0"), QColor("#FCF6EF"),
+        QColor("#FFF9F1"), QColor("#D2BBAD"), QColor("#E1CFC2"),
+        QColor("#382723"), QColor("#6B564D"), QColor("#FFFFFF"),
+        QColor("#AC3937"), QColor("#805409"), QColor("#286A46")},
+       {QColor("#E6AE87"), QColor("#EFBF9E"), QColor("#CC956E"),
+        QColor("#322927"), QColor("#3C312E"), QColor("#493B36"),
+        QColor("#302724"), QColor("#433632"), QColor("#392F2C"),
+        QColor("#493B36"), QColor("#69574F"), QColor("#53453E"),
+        QColor("#FCF4EB"), QColor("#CCB9AA"), QColor("#30241F"),
+        QColor("#FF827A"), QColor("#F2BD76"), QColor("#70CFA1")},
+       ThemeShaders::Style::Silk},
+      {"contour", "Contour",
+       {QColor("#35694E"), QColor("#295C42"), QColor("#214C37"),
+        QColor("#EFEEE0"), QColor("#F6F5E9"), QColor("#FBF9EF"),
+        QColor("#E3E4D4"), QColor("#F8F8EB"), QColor("#F6F5E9"),
+        QColor("#FAF9EC"), QColor("#B9C4AC"), QColor("#D1D6C1"),
+        QColor("#233729"), QColor("#546451"), QColor("#FFFFFF"),
+        QColor("#AC3937"), QColor("#805409"), QColor("#286A46")},
+       {QColor("#92C6A6"), QColor("#ABD7BA"), QColor("#79AC8D"),
+        QColor("#152D29"), QColor("#203A32"), QColor("#2A433B"),
+        QColor("#192F28"), QColor("#233C34"), QColor("#203730"),
+        QColor("#2A433B"), QColor("#446456"), QColor("#365145"),
+        QColor("#EAF5E9"), QColor("#B0C8B7"), QColor("#162D24"),
+        QColor("#FF827A"), QColor("#F2BD76"), QColor("#70CFA1")},
+       ThemeShaders::Style::Contour},
   }};
   return Presets;
 }
@@ -394,11 +437,17 @@ void ApplyThemePreset(QJsonObject &ThemeObject, const QString &PresetId,
   if (!Preset)
     return;
   ThemeObject.insert("Preset", Preset->Id);
+  if (Preset->Shader == ThemeShaders::Style::Plain)
+    ThemeObject.remove("ShaderPreset");
+  else
+    ThemeObject.insert("ShaderPreset", Preset->Id);
   ApplyThemeColorValues(ThemeObject, PaletteForPreset(*Preset, DarkMode));
 }
 
 void ApplyDefaultThemeValues(QJsonObject &ThemeObject,
                              bool DarkMode = KDefaultThemeDarkMode) {
+  ThemeObject.remove("ShaderPreset");
+  ThemeObject.insert("BackgroundAnimation", true);
   ThemeObject.insert("DarkMode", DarkMode);
   ThemeObject.insert("BackgroundMaterial", KDefaultThemeBackgroundMaterial);
   ThemeObject.insert("WallpaperOpacity", KDefaultThemeWallpaperOpacity);
@@ -508,10 +557,16 @@ void EnsureThemeConfiguration() {
   QJsonObject ThemeObject = Configuration.value("Theme").toObject();
   const bool DarkMode =
       ThemeObject.value("DarkMode").toBool(KDefaultThemeDarkMode);
-  const ThemePalette &Defaults = DefaultThemePalette(DarkMode);
-  const std::array<std::pair<const char *, QJsonValue>, 24> DefaultEntries{
+  const QString Id = ThemeObject.value("Preset").toString();
+  const auto *Preset = FindThemePreset(Id == KCustomThemePreset
+      ? ThemeObject.value("ShaderPreset").toString() : Id);
+  const ThemePalette &Defaults = Preset ? PaletteForPreset(*Preset, DarkMode) : DefaultThemePalette(DarkMode);
+  if (Preset && Preset->Shader != ThemeShaders::Style::Plain && Id != KCustomThemePreset)
+    ThemeObject.insert("ShaderPreset", Preset->Id);
+  const std::array<std::pair<const char *, QJsonValue>, 25> DefaultEntries{
       {{"DarkMode", KDefaultThemeDarkMode},
        {"Preset", KDefaultThemePreset},
+       {"BackgroundAnimation", true},
        {"BackgroundMaterial", KDefaultThemeBackgroundMaterial},
        {"WallpaperPath", ""},
        {"WallpaperMode", 0},
@@ -544,7 +599,7 @@ void EnsureThemeConfiguration() {
        {"DangerColor", Defaults.Danger.name(QColor::HexRgb).toUpper()},
        {"WarningColor", Defaults.Warning.name(QColor::HexRgb).toUpper()},
        {"SuccessColor", Defaults.Success.name(QColor::HexRgb).toUpper()}}};
-  bool Changed = false;
+  bool Changed = ThemeObject != Configuration.value("Theme").toObject();
   for (const auto &[Key, Value] : DefaultEntries) {
     if (!ThemeObject.contains(Key)) {
       ThemeObject.insert(Key, Value);
@@ -603,6 +658,23 @@ QJsonValue ConfigurationValue(const QString &Section, const QString &Key,
              : ConfigurationSection(Section).value(Key);
 }
 
+ThemeShaders::Style ConfiguredShaderStyle() {
+  const QString Id = ConfigurationValue("Theme", "Preset", KDefaultThemePreset).toString();
+  const auto *Preset = FindThemePreset(Id == KCustomThemePreset
+      ? ConfigurationValue("Theme", "ShaderPreset", "").toString() : Id);
+  return Preset ? Preset->Shader : ThemeShaders::Style::Plain;
+}
+
+void ConfigureThemeBackdrop(QWidget *Window) {
+  if (!Window->isWindow() || Window->objectName() == "AegisChatWindow")
+    return;
+  const ThemePalette Palette = CurrentThemePalette();
+  ThemeBackdrop::Configure(Window, ConfiguredShaderStyle(),
+      ConfigurationValue("Theme", "DarkMode", KDefaultThemeDarkMode).toBool(),
+      Palette.PageBackground, Palette.Accent,
+      ConfigurationValue("Theme", "BackgroundAnimation", true).toBool());
+}
+
 void SetConfigurationValue(const QString &Section, const QString &Key,
                            const QJsonValue &Value) {
   BumpConfigurationGeneration();
@@ -659,8 +731,9 @@ void SyncThemeDefaultsForMode(QJsonObject &ThemeObject, bool DarkMode) {
     ApplyThemePreset(ThemeObject, Preset->Id, DarkMode);
     return;
   }
-  const ThemePalette &From = DefaultThemePalette(!DarkMode);
-  const ThemePalette &To = DefaultThemePalette(DarkMode);
+  const auto *BasePreset = FindThemePreset(ThemeObject.value("ShaderPreset").toString());
+  const ThemePalette &From = BasePreset ? PaletteForPreset(*BasePreset, !DarkMode) : DefaultThemePalette(!DarkMode);
+  const ThemePalette &To = BasePreset ? PaletteForPreset(*BasePreset, DarkMode) : DefaultThemePalette(DarkMode);
   ThemeObject.insert("DarkMode", DarkMode);
   ThemeObject.insert("Preset", KCustomThemePreset);
   ReplaceThemeColorIfMatchesDefault(ThemeObject, "AccentColor", From.Accent,
@@ -717,58 +790,67 @@ QString CssColor(const QColor &Color) {
       .arg(Color.alpha());
 }
 
+QColor WindowBackdropFill(const QWidget *Window) {
+  const int Material = Window->property("ThemeBackdropEffectiveMaterial").toInt();
+  if (Material == 0 || !Window->property("ThemeBackdropSupported").toBool())
+    return Window->palette().color(QPalette::Window);
+  // 深色 Mica Alt 的暗部可能降到纯黑，只在窗口底层叠一次主题色。
+  if (Material == 1 && Window->property("ThemeNativeDarkMode").toBool()) {
+    const QColor Base = Window->palette().color(QPalette::Window);
+    return WithAlpha(BlendColors(Base, Qt::white, 0.20), 68);
+  }
+  return Qt::transparent;
+}
+
 bool ApplyWindowBackdrop(QWidget *Window, int Material) {
   if (!Window)
     return false;
-  Window->winId();
-  auto *WindowAgent = Window->findChild<QWK::WidgetWindowAgent *>();
-  if (!WindowAgent) {
-    Window->setProperty("ThemeBackdropSupported", false);
-    Window->setProperty("ThemeBackdropEffectiveMaterial", 0);
-    return false;
-  }
-
-  // 明暗模式独立于材质；即使材质没有变化也必须同步到 DWM。
-  WindowAgent->setWindowAttribute(
-      "dark-mode",
-      ConfigurationValue("Theme", "DarkMode", KDefaultThemeDarkMode).toBool());
-  // 材质不变时保留原生状态，避免移动窗口时反复开关背景效果。
-  const int CurrentEffective =
-      Window->property("ThemeBackdropEffectiveMaterial").toInt();
-  const bool AlreadyApplied =
-      Window->property("ThemeBackdropApplied").toBool() &&
-      CurrentEffective == Material;
-  if (AlreadyApplied)
+  if (ConfiguredShaderStyle() != ThemeShaders::Style::Plain)
+    Material = 0;
+  const WId Id = Window->winId();
+  const HWND Handle = reinterpret_cast<HWND>(Id);
+  const bool DarkMode = ConfigurationValue("Theme", "DarkMode", KDefaultThemeDarkMode).toBool();
+  if (Window->property("ThemeBackdropHandle").toULongLong() == quint64(Id) &&
+      Window->property("ThemeBackdropRequest").toInt() == Material &&
+      Window->property("ThemeNativeDarkMode").toBool() == DarkMode)
     return Window->property("ThemeBackdropSupported").toBool();
-  for (const QString &Attribute :
-       {QStringLiteral("dwm-blur"), QStringLiteral("acrylic-material"),
-        QStringLiteral("mica"), QStringLiteral("mica-alt")})
-    WindowAgent->setWindowAttribute(Attribute, false);
 
+  auto *WindowAgent = Window->findChild<QWK::WidgetWindowAgent *>(
+      QString(), Qt::FindDirectChildrenOnly);
+  Platform::ApplyLiquidGlassBackdrop(Handle, DarkMode, false);
   bool Supported = Material == 0;
-  int EffectiveMaterial = 0;
-  if (Material == 1) {
-    Supported = WindowAgent->setWindowAttribute("mica", true);
-    if (!Supported)
-      Supported = WindowAgent->setWindowAttribute("mica-alt", true);
-    if (Supported)
-      EffectiveMaterial = 1;
-  } else if (Material == 2) {
-    Supported = WindowAgent->setWindowAttribute("acrylic-material", true);
-    if (!Supported)
-      Supported = WindowAgent->setWindowAttribute("dwm-blur", true);
-    if (Supported)
-      EffectiveMaterial = 2;
+  if (WindowAgent) {
+    WindowAgent->setWindowAttribute("dark-mode", DarkMode);
+    for (const QString &Attribute : {QStringLiteral("dwm-blur"), QStringLiteral("acrylic-material"),
+                                    QStringLiteral("mica"), QStringLiteral("mica-alt")})
+      WindowAgent->setWindowAttribute(Attribute, false);
+    if (Material == 1)
+      Supported = WindowAgent->setWindowAttribute("mica-alt", true) ||
+                  WindowAgent->setWindowAttribute("mica", true);
+    else if (Material == 2)
+      Supported = WindowAgent->setWindowAttribute("acrylic-material", true) ||
+                  WindowAgent->setWindowAttribute("dwm-blur", true);
+  } else {
+    const bool Native = Platform::ApplyDialogBackdrop(Handle, Material, DarkMode);
+    Supported = Material == 0 || Native;
+    if (Material == 2 && !Supported)
+      Supported = Platform::ApplyLiquidGlassBackdrop(Handle, DarkMode, true);
   }
+  if (Material == 3)
+    Supported = Platform::ApplyLiquidGlassBackdrop(Handle, DarkMode, true);
+  const int EffectiveMaterial = Supported || Material == 3 ? Material : 0;
   Window->setAttribute(Qt::WA_StyledBackground, true);
-  // 材质生效时由主窗口 paintEvent 显式清除背景，让 DWM 显示材质。
-  // 禁止自动填充不等于无需擦除；半透明子控件不能覆盖上一帧的像素。
-  const bool MaterialActive = EffectiveMaterial != 0;
+  const bool MaterialActive = Supported && EffectiveMaterial != 0;
   Window->setAttribute(Qt::WA_NoSystemBackground, MaterialActive);
   Window->setAutoFillBackground(!MaterialActive);
+  Window->setProperty("ThemeBackdropHandle", quint64(Id));
+  Window->setProperty("ThemeBackdropRequest", Material);
+  Window->setProperty("ThemeNativeDarkMode", DarkMode);
   Window->setProperty("ThemeBackdropSupported", Supported);
   Window->setProperty("ThemeBackdropEffectiveMaterial", EffectiveMaterial);
-  Window->setProperty("ThemeBackdropApplied", true);
+  Window->setProperty("LiquidGlassDarkMode", DarkMode);
+  Window->setProperty("LiquidGlassNativeBackend", Material == 3 && Supported
+                      ? "desktop-blur" : QVariant());
   Window->update();
   return Supported;
 }
@@ -794,7 +876,7 @@ void ScheduleBackdropRefresh(QWidget *Window) {
         std::clamp(ConfigurationValue("Theme", "BackgroundMaterial",
                                       KDefaultThemeBackgroundMaterial)
                        .toInt(),
-                   0, 2);
+                   0, 3);
     const int PreviousMaterial =
         Guard->property("ThemeBackdropEffectiveMaterial").toInt();
     ApplyWindowBackdrop(Guard, Material);
@@ -803,9 +885,12 @@ void ScheduleBackdropRefresh(QWidget *Window) {
     // 移动/恢复窗口只刷新背景，不重设所有子控件的样式表。
     if (EffectiveMaterial != PreviousMaterial)
       Guard->setStyleSheet(ApplicationStyleSheet(EffectiveMaterial));
-    Guard->update();
+    if (EffectiveMaterial != 3 || EffectiveMaterial != PreviousMaterial)
+      Guard->update();
   });
 }
+
+void RefreshOpenDialogMaterials(int Material);
 
 void ScheduleAppearanceFinalize(QWidget *Window, int RequestedMaterial) {
   if (!Window)
@@ -821,7 +906,7 @@ void ScheduleAppearanceFinalize(QWidget *Window, int RequestedMaterial) {
     if (!Guard)
       return;
     const int Material =
-        std::clamp(Guard->property("ThemeRequestedMaterial").toInt(), 0, 2);
+        std::clamp(Guard->property("ThemeRequestedMaterial").toInt(), 0, 3);
     Guard->setProperty("ThemeBackdropApplying", true);
 
     // 样式跟随实际生效的材质，包括系统不支持时的不透明回退。
@@ -833,6 +918,7 @@ void ScheduleAppearanceFinalize(QWidget *Window, int RequestedMaterial) {
 
     Guard->setProperty("ThemeBackdropApplying", false);
     Guard->setProperty("ThemeAppearanceFinalizePending", false);
+    RefreshOpenDialogMaterials(Material);
     Guard->update();
   });
 }
@@ -848,8 +934,8 @@ QString ApplicationStyleSheet(int MaterialOverride) {
   QColor PopupSurface = Palette.PopupSurface;
   const QColor Text = Palette.Text;
   const QColor MutedText = Palette.MutedText;
-  const QColor Border = Palette.Border;
-  const QColor Divider = Palette.Divider;
+  QColor Border = Palette.Border;
+  QColor Divider = Palette.Divider;
   const QColor Accent = Palette.Accent;
   const QColor AccentHover = Palette.AccentHover;
   const QColor AccentPressed = Palette.AccentPressed;
@@ -866,22 +952,31 @@ QString ApplicationStyleSheet(int MaterialOverride) {
       120);
   const int Material =
       MaterialOverride >= 0
-          ? std::clamp(MaterialOverride, 0, 2)
+          ? std::clamp(MaterialOverride, 0, 3)
           : std::clamp(ConfigurationValue("Theme", "BackgroundMaterial",
                                           KDefaultThemeBackgroundMaterial)
                            .toInt(),
-                       0, 2);
+                       0, 3);
+  const bool DarkMode =
+      ConfigurationValue("Theme", "DarkMode", KDefaultThemeDarkMode).toBool();
   const bool WallpaperEnabled =
       !ConfigurationValue("Theme", "WallpaperPath", "").toString().isEmpty();
   // 内容区统一着色，页面容器保持透明，避免切页动画改变底色叠加层数。
-  if (Material == 1) {
-    PageBackground = WithAlpha(PageBackground, 72);
-    CardSurface = WithAlpha(CardSurface, 176);
-    ElevatedSurface = WithAlpha(ElevatedSurface, 196);
-    SunkenSurface = WithAlpha(SunkenSurface, 152);
+  const bool Shader = ConfiguredShaderStyle() != ThemeShaders::Style::Plain;
+  if (Shader) {
+    PageBackground.setAlpha(0);
+    CardSurface.setAlpha(DarkMode ? 190 : 184);
+    ElevatedSurface.setAlpha(222);
+  } else if (Material == 1) {
+    // 系统云母已经带有壁纸色调，嵌套页面直接透出同一层 DWM 背景。
+    PageBackground.setAlpha(0);
+    CardSurface.setAlpha(DarkMode ? 80 : 92);
+    ElevatedSurface.setAlpha(DarkMode ? 112 : 124);
+    SunkenSurface.setAlpha(DarkMode ? 84 : 96);
     InputSurface = WithAlpha(InputSurface, 170);
     TableSurface = WithAlpha(TableSurface, 166);
     PopupSurface = WithAlpha(PopupSurface, 208);
+    Border.setAlpha(136);
   } else if (Material == 2) {
     PageBackground = WithAlpha(PageBackground, 148);
     CardSurface = WithAlpha(CardSurface, 220);
@@ -890,6 +985,17 @@ QString ApplicationStyleSheet(int MaterialOverride) {
     InputSurface = WithAlpha(InputSurface, 216);
     TableSurface = WithAlpha(TableSurface, 210);
     PopupSurface = WithAlpha(PopupSurface, 234);
+  } else if (Material == 3) {
+    const QColor Glint = DarkMode ? QColor("#B9D1F2") : QColor(Qt::white);
+    PageBackground = WithAlpha(PageBackground, 0);
+    CardSurface = WithAlpha(BlendColors(CardSurface, Glint, 0.02), DarkMode ? 42 : 48);
+    ElevatedSurface = WithAlpha(ElevatedSurface, DarkMode ? 48 : 64);
+    SunkenSurface = WithAlpha(SunkenSurface, DarkMode ? 24 : 48);
+    InputSurface = WithAlpha(InputSurface, DarkMode ? 40 : 72);
+    TableSurface = WithAlpha(TableSurface, DarkMode ? 32 : 72);
+    PopupSurface = WithAlpha(PopupSurface, DarkMode ? 242 : 248);
+    Border = WithAlpha(Glint, DarkMode ? 24 : 62);
+    Divider = WithAlpha(Divider, DarkMode ? 18 : 36);
   }
   if (WallpaperEnabled) {
     PageBackground.setAlpha(std::min(PageBackground.alpha(), 92));
@@ -910,10 +1016,14 @@ QString ApplicationStyleSheet(int MaterialOverride) {
   const QColor InputBorder = BlendColors(Border, Accent, 0.18);
   QColor SidebarSurface = BlendColors(CardSurface, ElevatedSurface, 0.35);
   // 侧边栏保留半透明色调。
-  if (Material == 1)
-    SidebarSurface.setAlpha(std::min(SidebarSurface.alpha(), 156));
+  if (Shader)
+    SidebarSurface.setAlpha(126);
+  else if (Material == 1)
+    SidebarSurface.setAlpha(DarkMode ? 48 : 56);
   else if (Material == 2)
     SidebarSurface.setAlpha(std::min(SidebarSurface.alpha(), 130));
+  else if (Material == 3)
+    SidebarSurface.setAlpha(std::min(SidebarSurface.alpha(), 110));
   QString Style = R"QSS(
         QFrame#Sidebar, QWidget#Brand { background: {{SIDEBAR_SURFACE}}; border: none; }
         QWidget#WindowBody { background: transparent; }
@@ -1102,23 +1212,202 @@ QString ApplicationStyleSheet(int MaterialOverride) {
                 QString::number(HeaderPadding));
   Style.replace(QStringLiteral("{{MENU_PADDING}}"),
                 QString::number(MenuVerticalPadding));
+  if (Shader || Material == 1) {
+    Style += QStringLiteral(R"QSS(
+        NavigationPanel, NavigationInterface, QWidget#Brand { background: transparent; }
+        QFrame#ThemePreviewCard { background: %1; }
+    )QSS").arg(CssColor(ElevatedSurface));
+  } else if (Material == 3) {
+    const QColor Rim = DarkMode ? QColor(218, 231, 250, 54)
+                                : QColor(255, 255, 255, 126);
+    const QColor ButtonBottom = WithAlpha(SunkenSurface, DarkMode ? 76 : 88);
+    Style += QStringLiteral(R"QSS(
+        QWidget#Content, QWidget#InformationContent, QWidget#SettingsContent,
+        QScrollArea#InformationScroll, QScrollArea#SettingsScroll,
+        QFrame#Sidebar, QWidget#Brand, NavigationPanel, NavigationInterface {
+            background: transparent;
+            border: none;
+        }
+        QFrame#settingRow[LiquidGlassSurface="true"],
+        QFrame#ThemePreviewCard[LiquidGlassSurface="true"] {
+            background: transparent;
+            border: none;
+        }
+        QPushButton, QToolButton, PushButton, ToolButton {
+            background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                                        stop:0 %3, stop:1 %4);
+            border: 1px solid %1;
+            border-top-color: %2;
+            border-radius: %5px;
+        }
+        QPushButton:hover, QToolButton:hover, PushButton:hover, ToolButton:hover {
+            background: %6;
+            border-color: %2;
+        }
+        QPushButton:pressed, QToolButton:pressed, PushButton:pressed, ToolButton:pressed {
+            background: %7;
+            border-color: %1;
+        }
+        QPushButton:disabled, QToolButton:disabled, PushButton:disabled, ToolButton:disabled {
+            background: %4;
+            color: %8;
+        }
+        PrimaryPushButton { background: {{ACCENT}}; border-color: {{ACCENT}};
+                            color: {{SELECTION_TEXT}}; }
+        PrimaryPushButton:hover { background: {{ACCENT_HOVER}};
+                                  border-color: {{ACCENT_HOVER}}; }
+        PrimaryPushButton:pressed { background: {{ACCENT_PRESSED}};
+                                    border-color: {{ACCENT_PRESSED}}; }
+        QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox, QComboBox {
+            border-top-color: %2;
+        }
+        QFrame#TitleBar { background: transparent; }
+        QPushButton#TitleBarIcon, QPushButton#TitleBarMinimize,
+        QPushButton#TitleBarMaximize, QPushButton#TitleBarClose {
+            background: transparent;
+            border: none;
+            border-radius: 0;
+        }
+        QPushButton#TitleBarIcon:hover, QPushButton#TitleBarMinimize:hover,
+        QPushButton#TitleBarMaximize:hover { background: %6; }
+        QPushButton#TitleBarClose:hover { background: #C42B1C; }
+        QPushButton#TitleBarClose:pressed { background: #A4261A; }
+    )QSS").arg(CssColor(Border), CssColor(Rim), CssColor(ElevatedSurface),
+                CssColor(ButtonBottom), QString::number(std::max(6, CornerRadius)),
+                CssColor(HoverOverlay), CssColor(PressedOverlay), CssColor(MutedText));
+    Style.replace(QStringLiteral("{{ACCENT}}"), CssColor(Accent));
+    Style.replace(QStringLiteral("{{ACCENT_HOVER}}"), CssColor(AccentHover));
+    Style.replace(QStringLiteral("{{ACCENT_PRESSED}}"), CssColor(AccentPressed));
+    Style.replace(QStringLiteral("{{SELECTION_TEXT}}"), CssColor(SelectionText));
+  }
   return Style;
 }
 
+// QFluent 的遮罩对话框也可能是嵌入父窗口的子控件，此时沿用父窗口的合成结果。
+bool IsMaterialDialog(QWidget *Widget) {
+  if (Widget->window()->objectName() == "AegisChatWindow")
+    return false;
+  return qobject_cast<QDialog *>(Widget) ||
+         (Widget->isWindow() && Widget->parentWidget() &&
+          (Widget->windowType() == Qt::Window || Widget->windowType() == Qt::Tool));
+}
+
+void ApplyDialogMaterial(QWidget *Dialog, int RequestedMaterial) {
+  const bool Dark = ConfigurationValue("Theme", "DarkMode", KDefaultThemeDarkMode).toBool();
+  auto *Mask = qobject_cast<MaskDialogBase *>(Dialog);
+  if (Dialog->isWindow()) {
+    ConfigureThemeBackdrop(Dialog);
+    ApplyWindowBackdrop(Dialog, RequestedMaterial);
+  } else {
+    const QWidget *Owner = Dialog->window();
+    Dialog->setProperty("ThemeBackdropEffectiveMaterial", Owner->property("ThemeBackdropEffectiveMaterial"));
+    Dialog->setProperty("ThemeBackdropSupported", Owner->property("ThemeBackdropSupported"));
+  }
+  const int Material = Dialog->property("ThemeBackdropEffectiveMaterial").toInt();
+  const ThemePalette Colors = CurrentThemePalette();
+  Dialog->setProperty("LiquidGlassDarkMode", Dark);
+  Dialog->setProperty("LiquidGlassBaseColor", Colors.PageBackground);
+  Dialog->setProperty("LiquidGlassAccentColor", Colors.Accent);
+
+  // 保留 QFileDialog / MessageBoxBase 自身的样式与调用方设置的局部规则。
+  if (!Dialog->property("ThemeOriginalDialogStyle").isValid())
+    Dialog->setProperty("ThemeOriginalDialogStyle", Dialog->styleSheet());
+  const auto Source = StyleSheet::source(Dialog);
+  QString Style = Source ? StyleSheet::styleSheet(Source)
+                         : Dialog->property("ThemeOriginalDialogStyle").toString();
+  Style += ApplicationStyleSheet(Material);
+  if (Material != 0 || Mask || ConfiguredShaderStyle() != ThemeShaders::Style::Plain)
+    Style += QStringLiteral("\nQDialog, QDialog[FluentSurface=\"true\"] { background: transparent; }");
+  if (Mask) {
+    // 遮罩透出父页面，表单与按钮区必须遮住其下方的行和文字。
+    Style += QStringLiteral("\nQFrame#centerWidget { background: %1; border: 1px solid %2; "
+                            "border-radius: 10px; } QFrame#buttonGroup { background: %3; "
+                            "border-top: 1px solid %2; border-bottom-left-radius: 9px; "
+                            "border-bottom-right-radius: 9px; }")
+                 .arg(Colors.CardSurface.name(), CssColor(Colors.Divider), Colors.SunkenSurface.name());
+  }
+  if (Dialog->styleSheet() != Style)
+    Dialog->setStyleSheet(Style);
+  LiquidGlass::RefreshSurfaces(Dialog);
+  Dialog->update();
+}
+
+void RefreshOpenDialogMaterials(int Material) {
+  for (QWidget *Top : QApplication::topLevelWidgets()) {
+    if (!Top->isVisible())
+      continue;
+    if (IsMaterialDialog(Top))
+      ApplyDialogMaterial(Top, Material);
+    for (auto *Mask : Top->findChildren<MaskDialogBase *>())
+      if (!Mask->isWindow() && Mask->window() == Top && Mask->isVisible())
+        ApplyDialogMaterial(Mask, Material);
+  }
+}
+
+class DialogMaterialFilter final : public QObject {
+public:
+  using QObject::QObject;
+protected:
+  bool eventFilter(QObject *Object, QEvent *Event) override {
+    const auto Type = Event->type();
+    if (Type != QEvent::Create && Type != QEvent::Show && Type != QEvent::Paint)
+      return false;
+    auto *Widget = qobject_cast<QWidget *>(Object);
+    if (!Widget)
+      return false;
+    if (Type == QEvent::Create) {
+      // QWidget 构造期间按窗口标志识别对话框，在第一个 HWND 创建前请求 alpha。
+      if (Widget->windowType() == Qt::Dialog || Widget->windowType() == Qt::Sheet ||
+          (Widget->parentWidget() &&
+           (Widget->windowType() == Qt::Tool || Widget->windowType() == Qt::Window)))
+        Widget->setAttribute(Qt::WA_TranslucentBackground);
+    } else if (Type == QEvent::Show && IsMaterialDialog(Widget)) {
+      ApplyDialogMaterial(Widget, std::clamp(ConfigurationValue("Theme", "BackgroundMaterial",
+                              KDefaultThemeBackgroundMaterial).toInt(), 0, 3));
+    } else if (Type == QEvent::Paint && Widget->isWindow() && IsMaterialDialog(Widget) &&
+               (Widget->property("ThemeBackdropEffectiveMaterial").toInt() != 0 || ThemeBackdrop::For(Widget))) {
+      QPainter Painter(Widget);
+      Painter.setCompositionMode(QPainter::CompositionMode_Source);
+      Painter.fillRect(Widget->rect(), WindowBackdropFill(Widget));
+      if (auto *Backdrop = ThemeBackdrop::For(Widget))
+        Backdrop->Paint(Painter);
+      if (Widget->property("ThemeBackdropEffectiveMaterial").toInt() == 3) {
+        Painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+        LiquidGlass::PaintBackdrop(Painter, Widget->rect(),
+            Widget->property("LiquidGlassBaseColor").value<QColor>(),
+            Widget->property("LiquidGlassAccentColor").value<QColor>(),
+            Widget->property("LiquidGlassDarkMode").toBool());
+      }
+    }
+    return false;
+  }
+};
+
 void ApplyConfiguredAppearance(QWidget *Window) {
+  static QPointer<DialogMaterialFilter> MaterialFilter;
+  if (!MaterialFilter) {
+    MaterialFilter = new DialogMaterialFilter(qApp);
+    qApp->installEventFilter(MaterialFilter);
+  }
   // 按配置落地全局外观：明暗模式、强调色、字号缩放，
   // 并对指定窗口应用背景材质与调色板。
   const bool DarkMode =
       ConfigurationValue("Theme", "DarkMode", KDefaultThemeDarkMode).toBool();
   const ThemePalette PaletteColors = CurrentThemePalette();
-  const int RequestedMaterial =
+  const int RequestedMaterial = ConfiguredShaderStyle() != ThemeShaders::Style::Plain ? 0 :
       std::clamp(ConfigurationValue("Theme", "BackgroundMaterial",
                                     KDefaultThemeBackgroundMaterial)
                      .toInt(),
-                 0, 2);
+                 0, 3);
   Theme::setThemeMode(DarkMode ? Fluent::ThemeMode::DARK
                                : Fluent::ThemeMode::LIGHT);
   Theme::setThemeColor(PaletteColors.Accent);
+  const QColor GlassGlint = DarkMode ? QColor("#A9C9FF") : QColor(Qt::white);
+  qApp->setProperty("ThemeGlassTint", WithAlpha(BlendColors(PaletteColors.CardSurface,
+                                 GlassGlint, 0.04), DarkMode ? 42 : 48));
+  qApp->setProperty("ThemeGlassAccent", PaletteColors.Accent);
+  qApp->setProperty("ThemeGlassRadius", std::clamp(ConfigurationValue("Theme", "CornerRadius",
+                                  KDefaultThemeCornerRadius).toInt(), 0, 12));
   static const qreal DefaultFontPointSize =
       QApplication::font().pointSizeF() > 0 ? QApplication::font().pointSizeF()
                                             : 9.0;
@@ -1129,6 +1418,11 @@ void ApplyConfiguredAppearance(QWidget *Window) {
   ApplicationFont.setPointSizeF(DefaultFontPointSize * FontScale / 100.0);
   qApp->setFont(ApplicationFont);
   if (Window) {
+    ConfigureThemeBackdrop(Window);
+    if (ThemeBackdrop::For(Window) && Window->property("ThemeBackdropEffectiveMaterial").toInt() != 0)
+      ApplyWindowBackdrop(Window, RequestedMaterial);
+    Window->setProperty("LiquidGlassBaseColor", PaletteColors.PageBackground);
+    Window->setProperty("LiquidGlassAccentColor", PaletteColors.Accent);
     QPalette Palette = Window->palette();
     Palette.setColor(QPalette::Window, PaletteColors.PageBackground);
     Palette.setColor(QPalette::WindowText, PrimaryTextColor());
@@ -1141,7 +1435,18 @@ void ApplyConfiguredAppearance(QWidget *Window) {
     Palette.setColor(QPalette::HighlightedText, PaletteColors.SelectionText);
     qApp->setPalette(Palette);
     Window->setPalette(Palette);
-    Window->setStyleSheet(ApplicationStyleSheet(0));
+    const bool IsDialog = IsMaterialDialog(Window);
+    if (!IsDialog)
+      Window->setStyleSheet(ApplicationStyleSheet(RequestedMaterial == 3 ? 3 : 0));
+    Window->setProperty("LiquidGlassDarkMode", DarkMode);
+    LiquidGlass::RefreshSurfaces(Window);
+    if (QWidget *Body = Window->findChild<QWidget *>("WindowBody")) {
+      if (QLayout *Layout = Body->layout()) {
+        const bool Inset = RequestedMaterial == 3 || ConfiguredShaderStyle() != ThemeShaders::Style::Plain;
+        Layout->setContentsMargins(Inset ? 12 : 0, Inset ? 8 : 0, Inset ? 12 : 0, Inset ? 12 : 0);
+        Layout->setSpacing(Inset ? 12 : 0);
+      }
+    }
     for (FluentLabelBase *Label : Window->findChildren<FluentLabelBase *>()) {
       const QString Role = Label->property("TextRole").toString();
       if (Role == "Primary")
@@ -1162,7 +1467,8 @@ void ApplyConfiguredAppearance(QWidget *Window) {
     Window->setWindowOpacity(
         std::clamp(ConfigurationValue("Application", "Opacity", 1.0).toDouble(),
                    0.35, 1.0));
-    ScheduleAppearanceFinalize(Window, RequestedMaterial);
+    if (!IsDialog)
+      ScheduleAppearanceFinalize(Window, RequestedMaterial);
   }
 }
 
@@ -1231,263 +1537,39 @@ QString TranslationPath(const QString &FileName) {
 }
 
 void LoadLanguageResources() {
-  // 载入多语言翻译表（Data/<lang>.json 的 translations 对象，key 均为
-  // 英文原文；en_US 为身份映射、zh_CN 为中文译文）。优先读取外部覆盖
-  // 文件以便免编译调翻译，否则从内嵌资源 :/translations/<lang>.json 加载。
   LanguageResources.clear();
-  const QStringList Languages{"en_US", "zh_CN"};
-  for (const QString &Language : Languages) {
+  for (const QString &Language : QStringList{"en_US", "zh_CN"}) {
     QJsonObject Translations;
-    bool Loaded = false;
-    const QString ExternalPath = TranslationPath(Language + ".json");
-    if (QFileInfo::exists(ExternalPath)) {
-      QFile File(ExternalPath);
-      if (File.open(QIODevice::ReadOnly)) {
-        QJsonParseError ParseError;
-        const QJsonDocument Document =
-            QJsonDocument::fromJson(File.readAll(), &ParseError);
-        if (Document.isObject()) {
-          Translations = Document.object().value("translations").toObject();
-          Loaded = true;
-        } else {
-          AppendConsoleOutput(
-              QString("[!] Language: Invalid JSON in %1 at offset %2: %3\n")
-                  .arg(ExternalPath)
-                  .arg(ParseError.offset)
-                  .arg(ParseError.errorString()));
-        }
-      } else {
-        AppendConsoleOutput("[!] Language: Failed to open " + ExternalPath +
-                            ": " + File.errorString() + "\n");
-      }
-    }
-    if (!Loaded) {
-      const QString ResourcePath = ":/translations/" + Language + ".json";
-      QFile Resource(ResourcePath);
-      if (Resource.open(QIODevice::ReadOnly)) {
-        QJsonParseError ParseError;
-        const QJsonDocument Document =
-            QJsonDocument::fromJson(Resource.readAll(), &ParseError);
-        if (Document.isObject()) {
-          Translations = Document.object().value("translations").toObject();
-          Loaded = true;
-        } else {
-          AppendConsoleOutput(
-              QString("[!] Language: Invalid JSON in %1 at offset %2: %3\n")
-                  .arg(ResourcePath)
-                  .arg(ParseError.offset)
-                  .arg(ParseError.errorString()));
-        }
-      } else {
-        AppendConsoleOutput("[!] Language: Failed to open resource " +
-                            ResourcePath + ": " + Resource.errorString() +
-                            "\n");
-      }
-    }
-    if (Loaded && !Translations.isEmpty())
-      LanguageResources[Language] = Translations;
-  }
-}
-
-QString TranslateText(const QString &English) {
-  // 单文本翻译：从当前语言对应的翻译表取值，未命中时返回原串。
-  if (English.isEmpty())
-    return English;
-  const auto It = LanguageResources.constFind(ActiveLanguage);
-  if (It == LanguageResources.cend())
-    return English;
-  const QJsonValue Value = It->value(English);
-  return Value.isString() ? Value.toString() : English;
-}
-
-void TranslateObjectTree(QObject *Root);
-bool LanguageTranslationActive = false;
-
-void ScheduleLanguageRefresh(QObject *Object) {
-  if (LanguageTranslationActive || !Object)
-    return;
-  QWidget *Widget = qobject_cast<QWidget *>(Object);
-  if (!Widget)
-    Widget = qobject_cast<QWidget *>(Object->parent());
-  QObject *Root = Widget ? static_cast<QObject *>(Widget->window()) : Object;
-  if (!Root || Root->property("LanguageRefreshPending").toBool())
-    return;
-  Root->setProperty("LanguageRefreshPending", true);
-  QPointer<QObject> SafeRoot(Root);
-  QTimer::singleShot(0, Root, [SafeRoot] {
-    if (!SafeRoot)
-      return;
-    SafeRoot->setProperty("LanguageRefreshPending", false);
-    TranslateObjectTree(SafeRoot);
-  });
-}
-
-class RuntimeLanguageFilter final : public QObject {
-public:
-  using QObject::QObject;
-
-protected:
-  bool eventFilter(QObject *Watched, QEvent *Event) override {
-    if (Event->type() == QEvent::ChildAdded || Event->type() == QEvent::Show)
-      ScheduleLanguageRefresh(Watched);
-    return QObject::eventFilter(Watched, Event);
-  }
-};
-
-RuntimeLanguageFilter *LanguageFilter = nullptr;
-
-QString OriginalText(QObject *Object, const char *PropertyName,
-                     const QString &Current) {
-  const QByteArray Key = QByteArray("LanguageOriginal_") + PropertyName;
-  const QVariant Stored = Object->property(Key.constData());
-  if (Stored.isValid())
-    return Stored.toString();
-  Object->setProperty(Key.constData(), Current);
-  return Current;
-}
-
-void TranslateObject(QObject *Object) {
-  bool TextHandled = false;
-  if (auto *Label = qobject_cast<QLabel *>(Object)) {
-    const QString Original = OriginalText(Label, "text", Label->text());
-    const QString Translated = TranslateText(Original);
-    if (Label->text() != Translated)
-      Label->setText(Translated);
-    TextHandled = true;
-  }
-  if (auto *Combo = qobject_cast<ComboBox *>(Object)) {
-    QVariant Stored = Combo->property("LanguageOriginal_items");
-    QStringList Originals = Stored.toStringList();
-    if (Originals.size() != Combo->count()) {
-      Originals.clear();
-      for (int Index = 0; Index < Combo->count(); ++Index)
-        Originals.append(Combo->itemText(Index));
-      Combo->setProperty("LanguageOriginal_items", Originals);
-    }
-    const int CurrentIndex = Combo->currentIndex();
-    const QSignalBlocker Blocker(Combo);
-    for (int Index = 0; Index < Originals.size(); ++Index) {
-      const QString Translated = TranslateText(Originals[Index]);
-      if (Combo->itemText(Index) != Translated)
-        Combo->setItemText(Index, Translated);
-    }
-    int TargetIndex = CurrentIndex;
-    if (Combo->property("ApplicationLanguageSelector").toBool())
-      TargetIndex = Combo->findData(ActiveLanguage, Qt::UserRole);
-    if (TargetIndex >= 0 && TargetIndex < Combo->count()) {
-      Combo->setCurrentIndex(-1);
-      Combo->setCurrentIndex(TargetIndex);
-    }
-    Combo->update();
-    TextHandled = true;
-  }
-  if (!TextHandled && qobject_cast<QAbstractButton *>(Object)) {
-    auto *Button = qobject_cast<QAbstractButton *>(Object);
-    const QString Original = OriginalText(Button, "text", Button->text());
-    const QString Translated = TranslateText(Original);
-    if (Button->text() != Translated)
-      Button->setText(Translated);
-    TextHandled = true;
-  }
-  // 编辑器上的可写文本属性是用户数据，不是可翻译标签：
-  // 运行时语言刷新时不得重写它。
-  const bool IsEditableText = qobject_cast<QLineEdit *>(Object) != nullptr ||
-                              qobject_cast<QTextEdit *>(Object) != nullptr ||
-                              qobject_cast<QPlainTextEdit *>(Object) != nullptr;
-  const int TextPropertyIndex = Object->metaObject()->indexOfProperty("text");
-  if (!TextHandled && !IsEditableText && TextPropertyIndex >= 0 &&
-      Object->metaObject()->property(TextPropertyIndex).isWritable()) {
-    const QString Current = Object->property("text").toString();
-    const QString Original = OriginalText(Object, "text", Current);
-    const QString Translated = TranslateText(Original);
-    if (Current != Translated)
-      Object->setProperty("text", Translated);
-  }
-  if (auto *Edit = qobject_cast<QLineEdit *>(Object)) {
-    const QString Original =
-        OriginalText(Edit, "placeholder", Edit->placeholderText());
-    const QString Translated = TranslateText(Original);
-    if (Edit->placeholderText() != Translated)
-      Edit->setPlaceholderText(Translated);
-  }
-  if (auto *Combo = qobject_cast<QComboBox *>(Object)) {
-    QVariant Stored = Combo->property("LanguageOriginal_items");
-    QStringList Originals = Stored.toStringList();
-    if (Originals.size() != Combo->count()) {
-      Originals.clear();
-      for (int Index = 0; Index < Combo->count(); ++Index)
-        Originals.append(Combo->itemText(Index));
-      Combo->setProperty("LanguageOriginal_items", Originals);
-    }
-    const QSignalBlocker Blocker(Combo);
-    for (int Index = 0; Index < Originals.size(); ++Index) {
-      const QString Translated = TranslateText(Originals[Index]);
-      if (Combo->itemText(Index) != Translated)
-        Combo->setItemText(Index, Translated);
-    }
-    if (Combo->property("ApplicationLanguageSelector").toBool()) {
-      const int ActiveIndex = Combo->findData(ActiveLanguage, Qt::UserRole);
-      if (ActiveIndex >= 0) {
-        QSignalBlocker StateBlocker(Combo);
-        Combo->setCurrentIndex(-1);
-        Combo->setCurrentIndex(ActiveIndex);
-      }
-      Combo->update();
-    }
-  }
-  if (auto *Action = qobject_cast<QAction *>(Object)) {
-    const QString Original = OriginalText(Action, "text", Action->text());
-    const QString Translated = TranslateText(Original);
-    if (Action->text() != Translated)
-      Action->setText(Translated);
-  }
-  if (auto *Table = qobject_cast<QTableWidget *>(Object)) {
-    for (int Column = 0; Column < Table->columnCount(); ++Column) {
-      QTableWidgetItem *Item = Table->horizontalHeaderItem(Column);
-      if (!Item)
+    // 内嵌默认值始终可用；外部文件可逐项覆盖。
+    for (const QString &Path : QStringList{":/translations/" + Language + ".json",
+                                          TranslationPath(Language + ".json")}) {
+      QFile File(Path);
+      if (!File.exists()) continue;
+      if (!File.open(QIODevice::ReadOnly)) {
+        AppendConsoleOutput("[!] Language: Failed to open " + Path + ": " + File.errorString() + "\n");
         continue;
-      QString Original = Item->data(Qt::UserRole + 100).toString();
-      if (Original.isEmpty()) {
-        Original = Item->text();
-        Item->setData(Qt::UserRole + 100, Original);
       }
-      const QString Translated = TranslateText(Original);
-      if (Item->text() != Translated)
-        Item->setText(Translated);
+      QJsonParseError Error;
+      const QJsonDocument Document = QJsonDocument::fromJson(File.readAll(), &Error);
+      if (!Document.isObject() || !Document.object().value("translations").isObject()) {
+        AppendConsoleOutput(QString("[!] Language: Invalid JSON in %1: %2\n").arg(Path, Error.errorString()));
+        continue;
+      }
+      const auto Overrides = Document.object().value("translations").toObject();
+      for (auto Entry = Overrides.begin(); Entry != Overrides.end(); ++Entry)
+        if (Entry.value().isString()) Translations.insert(Entry.key(), Entry.value());
     }
-  }
-  // 独立对话框/窗口标题随语言切换（如登录/注册对话框标题）。
-  if (auto *Window = qobject_cast<QWidget *>(Object)) {
-    if (!Window->windowTitle().isEmpty()) {
-      const QString Original =
-          OriginalText(Window, "windowTitle", Window->windowTitle());
-      const QString Translated = TranslateText(Original);
-      if (Window->windowTitle() != Translated)
-        Window->setWindowTitle(Translated);
-    }
+    if (!Translations.isEmpty()) LanguageResources.insert(Language, Translations);
   }
 }
 
-void TranslateObjectTree(QObject *Root) {
-  if (!Root)
-    return;
-  if (LanguageTranslationActive)
-    return;
-  LanguageTranslationActive = true;
-  TranslateObject(Root);
-  const auto Children = Root->findChildren<QObject *>();
-  for (QObject *Child : Children)
-    TranslateObject(Child);
-  LanguageTranslationActive = false;
-}
-
-void ApplyApplicationLanguage(const QString &Language) {
-  // 运行时切换语言：更新全局语言标记后，对每个顶层窗口
-  // 递归翻译其对象树（text/placeholder 等属性重写）。
-  ActiveLanguage = LanguageResources.contains(Language) ? Language : "en_US";
-  for (QWidget *Window : QApplication::topLevelWidgets())
-    TranslateObjectTree(Window);
-}
+using AegisNT::TranslateText;
+using AegisNT::CanonicalComboText;
+using AegisNT::TranslateObjectTree;
+using AegisNT::ScheduleLanguageRefresh;
+using AegisNT::ApplyApplicationLanguage;
+using AegisNT::RuntimeLanguageFilter;
+RuntimeLanguageFilter *LanguageFilter = nullptr;
 
 QString DecodeMultiByteText(UINT CodePage, DWORD Flags,
                             const QByteArray &Bytes) {

@@ -44,7 +44,7 @@ std::optional<QString> BrowseSaveFile(const QString &Title,
                                       const QString &Initial) {
   if (!HasQtWidgets())
     return std::nullopt;
-  const QString Path = QFileDialog::getSaveFileName(
+  const QString Path = FluentFileDialog::getSaveFileName(
       nullptr, Title, Initial, QStringLiteral("All files (*.*)"));
   if (Path.isEmpty())
     return std::nullopt;
@@ -56,7 +56,7 @@ std::optional<QString> BrowseOpenFile(const QString &Title,
   if (!HasQtWidgets())
     return std::nullopt;
   const QString Path =
-      QFileDialog::getOpenFileName(nullptr, Title, QString(), Filter);
+      FluentFileDialog::getOpenFileName(nullptr, Title, QString(), Filter);
   if (Path.isEmpty())
     return std::nullopt;
   return Path;
