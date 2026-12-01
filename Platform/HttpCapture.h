@@ -290,7 +290,7 @@ private:
   std::unique_ptr<Impl> Impl_;
 };
 
-} // namespace http_capture
+} // 命名空间 http_capture
 
 #define WIN32_LEAN_AND_MEAN
 #include <wincrypt.h>
@@ -2094,7 +2094,7 @@ void HttpCapture::Wait() {
   }
 }
 
-} // namespace http_capture
+} // 命名空间 http_capture
 
 #ifdef CAPTURE_DEMO
 

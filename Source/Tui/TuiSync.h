@@ -5,7 +5,7 @@
 // 共享：ApplicationContext（账号会话、模块单跑锁、驱动句柄、转录）、
 // Data/Config.json、所有后端调用。
 // 各自持有：表格缓存、光标、筛选框。
-// 变更方递增 SyncGeneration，另一端下一个 tick 发现变化即刷新当前页。
+// 变更方递增 SyncGeneration，另一端在下次定时触发时发现变化即刷新当前页。
 // ============================================================
 
 #include "TuiPlatform.h"
@@ -29,4 +29,4 @@ void SetLastSeenGeneration(int PageIndex, uint64_t Generation);
 bool ConsoleSurfaceActive();
 void SetConsoleSurfaceActive(bool Active);
 
-} // namespace AegisNT::Tui
+} // 命名空间 AegisNT::Tui

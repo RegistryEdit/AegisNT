@@ -46,4 +46,4 @@ PageFactory PageFactoryFor(int Index);
 // 与 PageDefinitions() 的标题一致性自检（启动时调用一次）。
 void ValidatePageRegistry();
 
-} // namespace AegisNT::Tui
+} // 命名空间 AegisNT::Tui

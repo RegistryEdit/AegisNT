@@ -6,7 +6,7 @@
 
 AegisNT brings process, thread, memory, file, registry, window, network, and kernel inspection into one desktop application. Built with **C++20, Qt 6, QFluent, and QWindowKit**, it uses the unified `Ring0Core.sys` driver for kernel queries, protection rules, and low-level operations, with DLL modules for additional functionality.
 
-The project also includes a standalone TCP chat server and an HTTP account server. **The desktop application and driver target Windows; the two servers have CMake build support for Windows and Linux.**
+`LicenseServer` provides HTTP account and update services and TCP chat. **The desktop application and driver target Windows. The server builds with CMake on Windows and Linux.**
 
 ## Features
 
@@ -59,7 +59,7 @@ The symbol service uses the Microsoft public symbol server and caches files unde
 - **Module management and execution**: Discover DLL modules and drivers, load / unload them, configure parameters, run modules, and inspect output. Module categories include `Auxiliary`, `Exploit`, `Payload`, and `Post`.
 - **Payload tools**: Payload generation and remote-session interfaces; local module projects include ARP, HTTP/2, and payload examples.
 - **Accounts**: Login, registration, remembered credentials, automatic login, password changes, and administrator user-type management.
-- **Chat**: Connect to the standalone TCP server, view online users, and send public or private messages.
+- **Chat**: Connect to the TCP chat port on `LicenseServer`, view online users, and send public or private messages.
 - **Console**: Collect application and module output, execute commands, and inspect results.
 - **Customization**: English / Chinese switching, light / dark themes, colors, Mica / Acrylic, wallpaper, font scaling, density, opacity, system tray integration, and a global window activation hotkey. Settings also provides update checking.
 
@@ -86,8 +86,7 @@ The desktop application targets **Windows 10 / 11 x64** and requires administrat
 | --- | --- | --- |
 | `AegisNT.exe` | Desktop client | Qt, QFluent, QWindowKit, OpenSSL, and other runtime dependencies |
 | `Ring0Core.sys` | Kernel queries, control, monitoring, and disk protection | Matching client protocol and a driver accepted by the current system |
-| `LicenseServer` | Authentication, user management, and update information | **Must be reachable before entering the main window** |
-| `Server` | TCP chat | Required only for chat |
+| `LicenseServer` | Authentication, user management, updates, and TCP chat | **Must be reachable before entering the main window** |
 | `MonitorHook.dll` | Target process monitoring | Required for the Process monitoring view |
 | WinDivert | Network capture and HTTP(S) inspection | Loadable DLL and an installed, running driver |
 | Npcap and module dependencies | Some ARP and other network modules | Depends on the selected module |
@@ -105,8 +104,8 @@ Some queries fall back to user-mode APIs when the driver is unavailable. This do
 ## First run
 
 1. Prepare the client and its runtime dependencies. The default desktop Release directory is `Bin/`.
-2. Start `LicenseServer` or make an existing account service available. Its default HTTP port is `8888`.
-3. Edit `Data/Config.json` **beside the executable** and set `LicenseServer.Address` to the service address. The default is `http://localhost:8888`.
+2. Start the combined `LicenseServer`, which listens on HTTP `8888` and TCP chat `1145`.
+3. The client uses compiled service endpoints. For self-hosting, update the account, update, and chat endpoints in [ServerEndpoints.cpp](Source/Core/Configuration/ServerEndpoints.cpp) and rebuild the client.
 4. Run the client as an administrator. Sign in through the startup dialog or choose **Skip** for a guest session. Local tools remain available; `Account` and `Chat` require sign-in. Automatic login still reauthenticates.
 5. For kernel features, place a matching `Ring0Core.sys` in the configured driver directory and check its load status. Module and driver automatic loading are enabled in the default configuration.
 6. Prepare process monitoring, network capture, HTTP(S), and chat components as needed.
@@ -215,41 +214,35 @@ The full solution also references servers and independent modules; their sources
 msbuild AegisNT.vcxproj /m /p:Configuration=Release /p:Platform=x64 /p:OutDir=Bin\
 ```
 
-> The current `.gitignore` excludes directories including `Drivers/`, `ModulesProject/`, `Server/`, `LicenseServer/`, and `Tests/`. Their presence in the local workspace does not mean a Git checkout contains them. Confirm that all required sources are available. The root-level `build_ui.cmd` and `build_driver_full.cmd` also contain machine-specific paths and need local adjustment.
+> The current `.gitignore` excludes directories including `Drivers/`, `ModulesProject/`, `LicenseServer/`, and `Tests/`. Their presence in the local workspace does not mean a Git checkout contains them. Confirm that all required sources are available. The root-level `build_ui.cmd` and `build_driver_full.cmd` also contain machine-specific paths and need local adjustment.
 
-### Standalone servers
+### Combined server
 
-The root [CMakeLists.txt](CMakeLists.txt) **builds only the chat and account servers**, not the Qt client or kernel driver.
+The root [CMakeLists.txt](CMakeLists.txt) **builds the combined `LicenseServer` by default**, providing account, update and chat services in one process. It does not build the Qt client or kernel driver.
 
-It requires CMake 3.20+ and a C++20 toolchain. The account server additionally requires OpenSSL, SQLite3, `cpp-httplib`, and `nlohmann/json`; install them and make them discoverable by CMake first.
+It requires CMake 3.20+ and a C++20 toolchain, plus OpenSSL, SQLite3, libcurl, `cpp-httplib`, and `nlohmann/json`. Install these dependencies first. CPR is downloaded at a pinned version when unavailable locally.
 
 ```sh
 cmake -S . -B build-server
-cmake --build build-server --config Release
+cmake --build build-server --config Release --target LicenseServer
 ```
 
-Build only one server by disabling the other:
-
-```sh
-# Account server only
-cmake -S . -B build-license -DAEGISNT_BUILD_CHAT_SERVER=OFF
-cmake --build build-license --config Release --target LicenseServer
-
-# Chat server only
-cmake -S . -B build-chat -DAEGISNT_BUILD_LICENSE_SERVER=OFF
-cmake --build build-chat --config Release --target Server
-```
-
-| Server | Default listener | Client configuration |
+| Server | Default listener | Client endpoint source |
 | --- | --- | --- |
-| `LicenseServer` | `0.0.0.0:8888`, HTTP | `LicenseServer.Address` |
-| `Server` | `0.0.0.0:1145`, TCP | `Chat.ServerIP`, `Chat.ServerPort` |
+| `LicenseServer` | `0.0.0.0:8888`, HTTP | `ServerEndpoints::LicenseAddress()` |
+| Chat inside `LicenseServer` | `0.0.0.0:1145`, TCP | `ServerEndpoints::ChatHost()`, `ServerEndpoints::ChatPort()` |
 
 Executable locations depend on the CMake generator; multi-configuration generators typically use a `Release/` subdirectory. `LicenseServer` stores `LicenseServer.db` in its working directory. Update information uses `UpdateConfig.json`, which CMake copies into the build directory.
+
+Run `bash Tools/Linux/build.sh` to produce `out/linux-unified-release.tar.gz`. Stop both older server processes before upgrading, and retain the existing database and update configuration. Client addresses, ports and protocols remain compatible. Ctrl+C / SIGTERM closes both listeners and chat connections; startup fails if either port is unavailable.
+
+For older systems such as Debian 10 / glibc 2.28, use the fully static `out/linux-unified-static-release.tar.gz`, which needs neither system glibc nor bundled shared libraries. Rebuild on Alpine/musl with `sh Tools/Linux/build-static.sh`; see `Tools/Linux/STATIC-RELEASE-README.md` for dependencies and usage. Replace only the executable and preserve the original working directory when upgrading, so the existing database is used.
 
 ## Configuration and extensions
 
 [Data/Config.json](Data/Config.json) is the configuration template. At runtime, the application reads and writes `Data/Config.json` beside the executable. The build copies the template only when the destination does not exist, preserving existing runtime settings.
+
+Legacy `LicenseServer.Address`, `Chat.ServerIP`, and `Chat.ServerPort` keys are ignored.
 
 | Section | Main settings |
 | --- | --- |
@@ -257,8 +250,7 @@ Executable locations depend on the CMake generator; multi-configuration generato
 | `Theme` | Light / dark mode, colors, wallpaper, materials, fonts, and density |
 | `Drivers` | Search directories in `Paths` and automatic loading via `AutoLoad` |
 | `Modules` | Search directories in `Paths` and automatic loading via `AutoLoad` |
-| `LicenseServer` | Account service address |
-| `Chat` | Chat server address, port, and username |
+| `Chat` | Chat preferences such as automatic reconnection |
 | `Payload` / `PayloadShell` | Payload options and session connection settings |
 
 Relative module and driver paths are resolved against the executable directory. Scanning examines files directly inside each configured directory; add any additional subdirectories to `Paths`.
@@ -290,8 +282,7 @@ Platform/                   Driver communication, system APIs, injection, monito
 Drivers/Ring0Core/           Unified driver and communication protocols
 Module/                     Module base class, options, and output capture
 ModulesProject/             Independent module projects
-Server/                     TCP chat server
-LicenseServer/              HTTP account server
+LicenseServer/              HTTP accounts and updates, TCP chat
 Data/                       Default configuration, language resources, certificate files
 Installer/                  Inno Setup installer
 Tests/                      Focused tests and regression fixtures
@@ -305,7 +296,7 @@ Desktop pages and several runtime implementations are included into `AegisNT.cpp
 
 | Symptom | What to check |
 | --- | --- |
-| Login fails and the main window does not open | Account service status, `LicenseServer.Address`, port reachability, and account credentials |
+| Login fails and the main window does not open | Check the account service, the compiled endpoint and port, and the account credentials |
 | Missing Qt MSBuild or `QMAKE_CXX.COMPILER_MACROS` / `QMAKE_MSC_VER` errors | Qt MSBuild paths, the initialized MSVC environment, and Qt kit / toolchain compatibility |
 | Missing DLL or Qt plugin at startup | Qt, QFluent, QWindowKit, OpenSSL, and platform / TLS plugin deployment |
 | Kernel queries fail or show unavailable | Administrator privileges, driver service state, driver loading requirements, Windows build, and matching client / driver protocols |
@@ -326,3 +317,17 @@ Client and driver IOCTLs and structure layouts must remain synchronized; update 
 `Installer/AegisNT.iss` provides an Inno Setup installer with optional VC++ Runtime, Npcap, and HTTP inspection certificate installation. Adjust `SourceDir`, `DepDir`, dependency files, and certificate settings before packaging.
 
 The repository currently has no project-level `LICENSE` file. Project usage terms need to be specified by the maintainer; third-party components retain their own licenses.
+
+## DLL form (inject into explorer.exe)
+
+The static build also produces `Bin/Static/AegisNT.dll`: the same program built as a self-contained shared library for injection into explorer.exe (or any x64 host). The startup path is identical to the EXE (login -> main window -> event loop).
+
+- **Base directory rule**: all configuration and resources anchor to the DLL's own directory (`<dll dir>\Data\Config.json` etc.), independent of the injector's or host process's location; in EXE form the rule degenerates to the exe directory.
+- **Startup sequence**: on `LoadLibrary`, DllMain spawns a bootstrap thread that waits up to 3 seconds for an explicit argument handoff; on timeout it reads the optional `<dll dir>\Data\StartupArgs.txt` (one command line, e.g. `--console --vmxon`); with no arguments it starts the default GUI. `--console` allocates its own console inside the host via `AllocConsole`.
+- **Injected login**: `--auth-user b64:<user>` + `--auth-pass b64:<password>` (base64 values avoid escaping) skip the login dialog and perform a real `/Login` against the LicenseServer (Token/UserType/Title issued normally; Account/Chat pages become available); `--auth-guest` (or an empty username) starts in guest limited mode (local tools available, Account/Chat off); **on failure or server outage the session automatically degrades to guest**, with the reason printed to the console page and no dialog/exit. Injected credentials are never persisted; the standalone `AegisNT.exe` keeps its original login dialog, and Account-page logout returns to guest mode.
+- **Exports**: `AegisStartW(LPCWSTR)` (second-stage `CreateRemoteThread` argument passing, single-pointer signature), `AegisMain(int, char*[])` (explicit idempotent start), `AegisStop()`, `AegisIsRunning()`. Auto-start and explicit calls are mutually protected against double-starts; the DLL instance shares the single-instance channel with the standalone EXE (the running instance is activated, the newcomer exits silently).
+- **Crash guard**: a top-level SEH handler on the application thread writes `<dll dir>\Data\CrashDumps\*.dmp` + `crash.log` and ends the thread quietly, keeping the host alive. Covers SEH/C++ exceptions on the application thread; Qt-internal thread crashes and CRT fail-fast still take the host down (physical limit).
+- **Privilege differences**: explorer runs at medium integrity, so driver auto-load / `--vmxon` (SCM operations) fail with ACCESS_DENIED and degrade gracefully with console-page errors; operations requiring SeDebugPrivilege are limited against system/protected processes.
+- **Injector contract**: plain `LoadLibraryW(absolute path)` and reflective injection both work (static build has no external Qt DLL dependencies); recommended flow is `LoadLibraryW` -> resolve the target's `AegisStartW` export -> write the argument string -> `CreateRemoteThread(AegisStartW)`.
+
+`verify_static.ps1` checks that the DLL's import table contains only system DLLs and that all exports are present.

@@ -131,7 +131,7 @@ QWidget *CreateHotKeysPage() {
     Status->setText("Enumerating global hotkeys...");
 
     QPointer<QWidget> SafePage(Page);
-    std::thread([SafePage, Status, Refresh, RefreshIndicator, State, Populate] {
+    AegisNT::StartBackgroundWork([SafePage, Status, Refresh, RefreshIndicator, State, Populate] {
       auto Result = std::make_shared<HOTKEY_ENUM_OUTPUT>();
       const bool Success = EnumerateHotkeys(Result.get()) != FALSE;
       const DWORD ErrorCode = G_LastAegisCoreError;
@@ -178,7 +178,7 @@ QWidget *CreateHotKeysPage() {
             Populate();
           },
           Qt::QueuedConnection);
-    }).detach();
+    });
   };
 
   QObject::connect(Table, &QWidget::customContextMenuRequested, Page,
@@ -204,7 +204,7 @@ QWidget *CreateHotKeysPage() {
               RefreshIndicator->start();
               Status->setText("Removing hotkey...");
               QPointer<QWidget> SafePage(Page);
-              std::thread([SafePage, State, Status, Refresh, RefreshIndicator, RefreshHotKeys, Entry] {
+              AegisNT::StartBackgroundWork([SafePage, State, Status, Refresh, RefreshIndicator, RefreshHotKeys, Entry] {
                 NTSTATUS KernelStatus = 0;
                 DWORD ErrorCode = 0;
                 ULONG Detail = HOTKEY_REMOVE_DETAIL_NONE;
@@ -253,7 +253,7 @@ QWidget *CreateHotKeysPage() {
                       ShowErrorNotice(SafePage, "HotKeys", Message);
                       if (!ErrorCode && (Code == 0xC0000225u || Code == 0xC000022Du)) RefreshHotKeys();
                     }, Qt::QueuedConnection);
-              }).detach();
+              });
             });
         ReleaseMenuAfterClose(Menu);
         Menu->exec(Table->viewport()->mapToGlobal(Position));

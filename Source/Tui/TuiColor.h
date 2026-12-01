@@ -1,6 +1,6 @@
 #pragma once
-// Shared production color logic. No console handle or Qt dependency: the same
-// encoder/parser is exercised by unit tests and the real Win32 writer.
+// 共享的实际颜色处理逻辑。不依赖控制台句柄或 Qt：单元测试和实际 Win32
+// 写入器使用相同的编码器/解析器。
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -13,7 +13,7 @@ namespace AegisNT::Tui {
 enum class TerminalColorMode { None, Ansi16, TrueColor };
 struct RgbColor {
   unsigned char Red = 255, Green = 255, Blue = 255;
-  // ANSI palette index, not Win32 attribute bits. 255 = nearest palette color.
+  // ANSI 调色板索引，而非 Win32 属性位。255 = 最近的调色板颜色。
   unsigned char Ansi = 255;
 };
 inline TerminalColorMode SelectTerminalColorMode(bool Console, bool Vt,
@@ -69,8 +69,8 @@ inline std::string FormatTerminalColor(const std::string &Text, RgbColor Color,
   return Prefix + "m" + Text + "\x1b[0m";
 }
 
-// Consume only bounded, well-formed SGR parameters. Unsupported CSI/OSC and
-// incomplete sequences are discarded, never interpreted as console commands.
+// 仅处理有界且格式正确的 SGR 参数。不支持的 CSI/OSC 和
+// 不完整序列会被丢弃，绝不解释为控制台命令。
 template<class TextFn, class SgrFn>
 inline void VisitTerminalStyles(std::string_view Text, TextFn Emit, SgrFn Sgr) {
   size_t I = 0, Start = 0;
@@ -117,7 +117,7 @@ inline std::string StripTerminalStyles(std::string_view Text) {
 struct TerminalSgrState {
   uint16_t Base, Foreground, Background;
   bool Bold = false, Underline = false, Reverse = false;
-  std::array<RgbColor,16> Palette; // Win32 order; initialized from host palette.
+  std::array<RgbColor,16> Palette; // 采用 Win32 顺序；从宿主调色板初始化。
   explicit TerminalSgrState(uint16_t Default) : Base(Default),
       Foreground(Default & 15), Background((Default >> 4) & 15) {
     for (unsigned char I = 0; I < 16; ++I) Palette[AnsiToWin32(I)] = AnsiPalette[I];
@@ -166,4 +166,4 @@ struct TerminalSgrState {
     }
   }
 };
-} // namespace AegisNT::Tui
+} // 命名空间 AegisNT::Tui

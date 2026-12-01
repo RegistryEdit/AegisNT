@@ -13,6 +13,27 @@ QWidget *CreateConsolePage() {
   Output->setMaximumBlockCount(2000);
   Output->setFont(QFont("Cascadia Mono", 10));
   Output->setPlainText(ConsoleOutputSnapshot());
+  Output->setContextMenuPolicy(Qt::CustomContextMenu);
+  QObject::connect(Output, &QWidget::customContextMenuRequested, Output,
+                   [Output](const QPoint &Position) {
+    const QPoint Anchor = Output->viewport()->rect().contains(Position)
+                              ? Position : Output->cursorRect().center();
+    auto *Menu = Output->createStandardContextMenu(Anchor);
+    if (!Menu)
+      return;
+    Menu->setObjectName(QStringLiteral("ConsoleOutputMenu"));
+    Menu->setAttribute(Qt::WA_DeleteOnClose);
+    Menu->setAttribute(Qt::WA_TranslucentBackground);
+    for (auto *Action : Menu->actions()) {
+      if (Action->isSeparator())
+        Menu->removeAction(Action);
+      else if (Action->objectName() == QStringLiteral("edit-copy"))
+        Action->setIcon(CreateFluentIcon(Fluent::IconType::COPY));
+      else if (Action->objectName() == QStringLiteral("select-all"))
+        Action->setIcon(CreateFluentIcon(Fluent::IconType::CHECKBOX));
+    }
+    Menu->popup(Output->viewport()->mapToGlobal(Anchor));
+  });
   ConsoleOutputWidget = Output;
   Layout->addWidget(Output, 1);
   auto *CommandLayout = new QHBoxLayout;

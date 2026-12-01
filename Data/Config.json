@@ -2,14 +2,13 @@
     "Application": {
         "FPS": 90,
         "Height": 1000,
+        "InterfaceRenderer": "ImGui",
         "Language": "en_US",
         "Opacity": 1,
         "Title": "AegisNT",
         "Width": 1600
     },
     "Chat": {
-        "ServerIP": "127.0.0.1",
-        "ServerPort": "1145",
         "UserName": ""
     },
     "Drivers": {
@@ -17,9 +16,6 @@
         "Paths": [
             "./Drivers"
         ]
-    },
-    "LicenseServer": {
-        "Address": "http://localhost:8888"
     },
     "Modules": {
         "AutoLoad": true,
@@ -43,6 +39,18 @@
         ],
         "Port": "4444",
         "SelectedHost": 0
+    },
+    "Visual": {
+        "DynamicIsland": false,
+        "IslandAppearance": {
+            "Scale": 100,
+            "CompactContent": "clock",
+            "CustomText": "",
+            "ShowSeconds": false,
+            "ShowDate": true,
+            "ShowCpu": true,
+            "ShowMemory": true
+        }
     },
     "Theme": {
         "AccentColor": "#2E6CFF",

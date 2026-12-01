@@ -30,7 +30,7 @@
 // 兼容 Control Flow Guard（Win11 24H2 起 SetProcessValidCallTargets
 // 被移除，回退到 NtSetInformationProcess 或直接改 CFG 位图）、
 // 处理重定位与 TLS、随机化 __security_cookie，
-// 并在目标进程内执行一段胶水 stub 来调用 DllMain。
+// 并在目标进程内执行一段胶水桩来调用 DllMain。
 // ------------------------------------------------------------
 // 宿主程序未挂接控制台，std::cout 默认不可见：
 // 所有 stdout/stderr 输出被重定向到可选注册的接收器（GUI 控制台页），
@@ -1419,28 +1419,28 @@ DWORD oldProtection = 0;
 
   // DllMain 期望 (hModule, fdwReason, lpReserved) 三个参数，而
   // CreateRemoteThread 只能传一个。因此在目标进程内执行一小段胶水
-  // stub，以 fdwReason = DLL_PROCESS_ATTACH 调用入口点。
-  const BYTE Stub32[] = {0x68, 0, 0, 0, 0, // push lpReserved (NULL)
-                         0x6A, 0x01,       // push fdwReason (1)
-                         0x68, 0, 0, 0, 0, // push hModule
-                         0xB8, 0, 0, 0, 0, // mov eax, entry
-                         0xFF, 0xD0,       // call eax
-                         0xC2, 0x0C, 0x00};// ret 0xC
+  // 桩，以 fdwReason = DLL_PROCESS_ATTACH 调用入口点。
+  const BYTE Stub32[] = {0x68, 0, 0, 0, 0, // 压入 lpReserved（NULL）
+                         0x6A, 0x01,       // 压入 fdwReason（1）
+                         0x68, 0, 0, 0, 0, // 压入 hModule
+                         0xB8, 0, 0, 0, 0, // 将入口地址装入 eax
+                         0xFF, 0xD0,       // 调用 eax
+                         0xC2, 0x0C, 0x00};// 返回并清栈 0xC
    const BYTE Stub64[] = {
-       0x48, 0x83, 0xEC, 0x28,             // sub rsp, 28h
-       0x48, 0xB9, 0, 0, 0, 0, 0, 0, 0, 0, // mov rcx, hModule
-       0xBA, 0x01, 0x00, 0x00, 0x00,       // mov edx, 1 (DLL_PROCESS_ATTACH)
-       0x4D, 0x33, 0xC0,                   // xor r8, r8 (NULL)
-       0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, // mov rax, entry
-       0xFF, 0xD0,                         // call rax
-       0x48, 0x83, 0xC4, 0x28,             // add rsp, 28h
-       0xC3};                              // ret
+       0x48, 0x83, 0xEC, 0x28,             // 预留 28h 栈空间
+       0x48, 0xB9, 0, 0, 0, 0, 0, 0, 0, 0, // 将 hModule 装入 rcx
+       0xBA, 0x01, 0x00, 0x00, 0x00,       // 将 1（DLL_PROCESS_ATTACH）装入 edx
+       0x4D, 0x33, 0xC0,                   // 将 r8 清零（NULL）
+       0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, // 将入口地址装入 rax
+       0xFF, 0xD0,                         // 调用 rax
+       0x48, 0x83, 0xC4, 0x28,             // 释放 28h 栈空间
+       0xC3};                              // 返回
 #ifdef _M_X64
   BYTE Stub[sizeof(Stub64)];
   memcpy(Stub, Stub64, sizeof(Stub64));
   const SIZE_T StubSize = sizeof(Stub64);
   // 通过扫描操作码前缀定位 imm64 操作数，而不是硬编码偏移
-  // （stub 字节一旦变化就会失效）。
+  // （桩字节一旦变化就会失效）。
   for (SIZE_T i = 0; i + 9 < StubSize; ++i) {
     if (Stub[i] == 0x48 && Stub[i + 1] == 0xB9) {
       *reinterpret_cast<ULONGLONG *>(&Stub[i + 2]) =
@@ -1478,7 +1478,7 @@ if (!hThread) {
   }
 
   // 异步注入：立即返回，由分离的后台线程等待远端线程结束后
-  // 释放 stub 与句柄。映像本身（pRemote）在目标进程存活期间
+  // 释放桩与句柄。映像本身（pRemote）在目标进程存活期间
   // 必须保持映射。
   std::thread([hProcess, hThread, pStub] {
     WaitForSingleObject(hThread, INFINITE);

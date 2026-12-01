@@ -2,6 +2,57 @@
 // 设置页：应用/主题/语言/托盘/驱动与模块路径等全局配置，
 // 修改即时生效并持久化到 Data/Config.json。
 // ============================================================
+static bool SettingsPageUsesImGui(QWidget *Content) {
+  if (!AegisNT::HasPremiumAccess())
+    return true;
+  if (auto *Renderer = Content->findChild<ComboBox *>("InterfaceRenderer"))
+    return Renderer->currentIndex() == 1;
+  // Bridged pages are parented after their factory returns. Their owner is
+  // authoritative even before a renderer switch has persisted its setting.
+  for (auto *Parent = Content; Parent; Parent = Parent->parentWidget())
+    if (Parent->property("NlPageControllerOwner").value<QObject *>())
+      return true;
+  return ConfigurationValue("Application", "InterfaceRenderer", "ImGui") == "ImGui";
+}
+
+class SettingsPageLayoutFilter final : public QObject {
+public:
+  SettingsPageLayoutFilter(QScrollArea *Scroll, QWidget *Content,
+                          std::function<void()> SyncRenderer = {})
+      : QObject(Scroll), Content(Content), Viewport(Scroll->viewport()),
+        SyncRenderer(std::move(SyncRenderer)) {
+    Viewport->installEventFilter(this);
+    Content->installEventFilter(this);
+    if (auto *Renderer = Content->findChild<ComboBox *>("InterfaceRenderer"))
+      Renderer->installEventFilter(this);
+  }
+protected:
+  bool eventFilter(QObject *Object, QEvent *Event) override {
+    // Renderer switches can restore the selector with signals blocked (for
+    // example when DirectX initialization fails). Sync those changes on show
+    // or paint as well as the normal currentIndexChanged path.
+    if (SyncRenderer && (Event->type() == QEvent::Show ||
+                         Event->type() == QEvent::Paint))
+      SyncRenderer();
+    if (Object == Viewport &&
+        (Event->type() == QEvent::Resize || Event->type() == QEvent::Show)) {
+      const bool Compact = Viewport->width() < 640;
+      if (!LastCompact.has_value() || *LastCompact != Compact) {
+        LastCompact = Compact;
+        for (auto *Row : Content->findChildren<QFrame *>("settingRow"))
+          if (auto *Box = qobject_cast<QBoxLayout *>(Row->layout()))
+            Box->setDirection(Compact ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+      }
+    }
+    return false;
+  }
+private:
+  QWidget *Content;
+  QWidget *Viewport;
+  std::function<void()> SyncRenderer;
+  std::optional<bool> LastCompact;
+};
+
 QWidget *CreateSettingsPage() {
   auto *Content = new AegisNT::PageBase(nullptr);
   Content->setObjectName("SettingsContent");
@@ -16,28 +67,40 @@ QWidget *CreateSettingsPage() {
     Layout->addWidget(Label);
   };
 
-  const auto AddSetting = [Layout](const QString &Title,
-                                   const QString &Description,
+  const auto AddSetting = [Layout](const QString &Title, const QString &Description,
                                    QWidget *Control) {
-    auto *Row = new LiquidGlassFrame;
-    Row->EnableHighlight();
-    Row->setObjectName("settingRow");
-    Row->setMinimumHeight(64);
-    auto *RowLayout = new QHBoxLayout(Row);
-    RowLayout->setContentsMargins(16, 8, 16, 8);
-    auto *TextLayout = new QVBoxLayout;
-    TextLayout->setSpacing(2);
-    TextLayout->addWidget(MakeLabel(Title, 12, KTextPrimary, QFont::DemiBold));
-    TextLayout->addWidget(MakeLabel(Description, 10, KTextMuted));
-    RowLayout->addLayout(TextLayout, 1);
-    RowLayout->addWidget(Control);
-    Layout->addWidget(Row);
-    return Row;
+    return AddSettingRow(Layout, Title, Description, Control);
   };
+
+  AddSection("Interface");
+  auto *Renderer = new ComboBox;
+  Renderer->setObjectName("InterfaceRenderer");
+  Renderer->addItems({"Qt", "ImGui"});
+  Renderer->setMinimumWidth(154);
+  Renderer->setCurrentIndex(!AegisNT::HasPremiumAccess() ||
+      ConfigurationValue("Application", "InterfaceRenderer", "ImGui").toString() == "ImGui" ? 1 : 0);
+  Renderer->setEnabled(AegisNT::HasPremiumAccess());
+  AddSetting("Interface renderer", "Choose the main window interface.", Renderer);
+  auto *RendererAccessNotice = AddSetting("Premium required",
+      "The Qt interface requires Premium edition.", new StrongBodyLabel("Premium"));
+  RendererAccessNotice->setProperty("PremiumNotice", "QtRenderer");
+  RendererAccessNotice->setVisible(!AegisNT::HasPremiumAccess());
+  QObject::connect(Renderer, &ComboBox::currentIndexChanged, Content,
+                   [Content, Renderer](int Index) {
+                     if (Index != 0 || AegisNT::HasPremiumAccess())
+                       return;
+                     {
+                       const QSignalBlocker Blocker(Renderer);
+                       Renderer->setCurrentIndex(1);
+                     }
+                     ShowWarningNotice(Content, "Premium required",
+                                       "The Qt interface requires Premium edition.");
+                   });
 
   AddSection("Language");
 
   auto *Language = new ComboBox;
+  Language->setObjectName("SettingsLanguage");
   Language->addItems({"English", "Chinese"});
   Language->setItemData(0, "en_US", Qt::UserRole);
   Language->setItemData(1, "zh_CN", Qt::UserRole);
@@ -72,6 +135,7 @@ QWidget *CreateSettingsPage() {
                           TranslateText("Display language updated."));
       });
 
+  const int QtThemeStart = Layout->count();
   AddSection("Theme");
 
   const auto ThemeColorButtons =
@@ -79,13 +143,14 @@ QWidget *CreateSettingsPage() {
   const auto SyncThemeColorButtons = std::make_shared<std::function<void()>>();
 
   auto *DarkMode = new SwitchButton;
+  DarkMode->setObjectName("SettingsDarkMode");
   DarkMode->setChecked(
       ConfigurationValue("Theme", "DarkMode", KDefaultThemeDarkMode).toBool());
   AddSetting("Dark mode", "Switch between the light and dark QFluent themes.",
              DarkMode);
   QObject::connect(DarkMode, &SwitchButton::checkedChanged, Content,
                    [Content, ThemeUiSyncing, SyncThemeColorButtons](bool Checked) {
-                     if (*ThemeUiSyncing)
+                     if (*ThemeUiSyncing || !AegisNT::HasPremiumAccess())
                        return;
                      QJsonObject ThemeObject = ConfigurationSection("Theme");
                      SyncThemeDefaultsForMode(ThemeObject, Checked);
@@ -109,6 +174,7 @@ QWidget *CreateSettingsPage() {
               .toString())));
   AddSetting("Preset theme", "Apply a color palette or an animated theme.", ThemePreset);
   auto *BackgroundMaterial = new ComboBox;
+  BackgroundMaterial->setObjectName("SettingsBackgroundMaterial");
   BackgroundMaterial->addItems({"Off", "Mica", "Acrylic", "Liquid glass"});
   BackgroundMaterial->setCurrentIndex(
       std::clamp(ConfigurationValue("Theme", "BackgroundMaterial",
@@ -121,7 +187,7 @@ QWidget *CreateSettingsPage() {
              BackgroundMaterial);
   QObject::connect(BackgroundMaterial, &ComboBox::currentIndexChanged, Content,
                    [Content, ThemeUiSyncing](int Index) {
-                     if (*ThemeUiSyncing)
+                     if (*ThemeUiSyncing || !AegisNT::HasPremiumAccess())
                        return;
                      SetConfigurationValueTransient(
                          "Theme", "BackgroundMaterial", Index);
@@ -129,18 +195,20 @@ QWidget *CreateSettingsPage() {
                    });
 
   auto *BackgroundAnimation = new SwitchButton;
+  BackgroundAnimation->setObjectName("SettingsBackgroundAnimation");
   BackgroundAnimation->setChecked(ConfigurationValue("Theme", "BackgroundAnimation", true).toBool());
   auto *AnimationRow = AddSetting("Background animation", "Animate the selected theme.",
                                   BackgroundAnimation);
-  const auto SyncShaderControls = [MaterialRow, AnimationRow] {
+  const auto SyncShaderControls = [Renderer, MaterialRow, AnimationRow] {
     const bool Active = ConfiguredShaderStyle() != ThemeShaders::Style::Plain;
-    MaterialRow->setVisible(!Active);
-    AnimationRow->setVisible(Active);
+    const bool QtThemeVisible = AegisNT::HasPremiumAccess() && Renderer->currentIndex() == 0;
+    MaterialRow->setVisible(QtThemeVisible && !Active);
+    AnimationRow->setVisible(QtThemeVisible && Active);
   };
   SyncShaderControls();
   QObject::connect(BackgroundAnimation, &SwitchButton::checkedChanged, Content,
                    [Content, ThemeUiSyncing](bool Checked) {
-                     if (*ThemeUiSyncing)
+                     if (*ThemeUiSyncing || !AegisNT::HasPremiumAccess())
                        return;
                      SetConfigurationValueTransient("Theme", "BackgroundAnimation", Checked);
                      QueueThemeApply(Content->window(), true, true);
@@ -149,7 +217,7 @@ QWidget *CreateSettingsPage() {
       ThemePreset, &ComboBox::currentIndexChanged, Content,
       [Content, DarkMode, ThemePreset, PresetIndexForId, SyncShaderControls,
        ThemeUiSyncing, SyncThemeColorButtons](int Index) {
-        if (*ThemeUiSyncing)
+        if (*ThemeUiSyncing || !AegisNT::HasPremiumAccess())
           return;
         const QString PresetId = ThemePreset->itemData(Index).toString();
         if (PresetId.isEmpty())
@@ -195,10 +263,12 @@ QWidget *CreateSettingsPage() {
   QObject::connect(
       SelectWallpaper, &QPushButton::clicked, Content,
       [Content, WallpaperPath, ClearWallpaper] {
+        if (!AegisNT::HasPremiumAccess())
+          return;
         const QString Path = FluentFileDialog::getOpenFileName(
             Content->window(), "Select wallpaper", WallpaperPath->text(),
             "Images (*.png *.jpg *.jpeg *.bmp *.webp);;All files (*.*)");
-        if (Path.isEmpty())
+        if (Path.isEmpty() || !AegisNT::HasPremiumAccess())
           return;
         const QString AbsolutePath =
             QDir::toNativeSeparators(QFileInfo(Path).absoluteFilePath());
@@ -209,6 +279,8 @@ QWidget *CreateSettingsPage() {
       });
   QObject::connect(ClearWallpaper, &QPushButton::clicked, Content,
                    [Content, WallpaperPath, ClearWallpaper] {
+                     if (!AegisNT::HasPremiumAccess())
+                       return;
                      SetConfigurationValueTransient("Theme", "WallpaperPath",
                                                     "");
                      WallpaperPath->clear();
@@ -226,7 +298,7 @@ QWidget *CreateSettingsPage() {
              WallpaperMode);
   QObject::connect(WallpaperMode, &ComboBox::currentIndexChanged, Content,
                    [Content, ThemeUiSyncing](int Index) {
-                     if (*ThemeUiSyncing)
+                     if (*ThemeUiSyncing || !AegisNT::HasPremiumAccess())
                        return;
                      SetConfigurationValueTransient("Theme", "WallpaperMode",
                                                     Index);
@@ -299,7 +371,7 @@ QWidget *CreateSettingsPage() {
         ColorButton, &QPushButton::clicked, Content,
         [Content, ColorButton, UpdateColorButton, Key, Fallback, Title,
          ThemeUiSyncing, ThemePreset, PresetIndexForId] {
-          if (*ThemeUiSyncing)
+          if (*ThemeUiSyncing || !AegisNT::HasPremiumAccess())
             return;
           ColorDialog Dialog(ConfiguredColor(Key, Fallback), "Select " + Title,
                              Content->window(), true);
@@ -335,7 +407,7 @@ QWidget *CreateSettingsPage() {
           };
           TranslateColorDialog();
           QTimer::singleShot(0, &Dialog, TranslateColorDialog);
-          if (Dialog.exec() != QDialog::Accepted)
+          if (Dialog.exec() != QDialog::Accepted || !AegisNT::HasPremiumAccess())
             return;
           const QColor Selected = Dialog.color();
           QJsonObject ThemeObject = ConfigurationSection("Theme");
@@ -483,6 +555,7 @@ QWidget *CreateSettingsPage() {
         auto *ControlLayout = new QHBoxLayout(Control);
         ControlLayout->setContentsMargins(0, 0, 0, 0);
         auto *ValueSlider = new Slider(Qt::Horizontal);
+        ValueSlider->setObjectName(Key);
         ValueSlider->setRange(Minimum, Maximum);
         ValueSlider->setValue(
             std::clamp(ConfigurationValue("Theme", Key, DefaultValue).toInt(),
@@ -503,17 +576,20 @@ QWidget *CreateSettingsPage() {
         SaveTimer->setInterval(250);
         QObject::connect(PreviewTimer, &QTimer::timeout, Content,
                          [Content, ThemeUiSyncing] {
-                           if (*ThemeUiSyncing)
+                           if (*ThemeUiSyncing || !AegisNT::HasPremiumAccess())
                              return;
                            QueueThemeApply(Content->window(), false, true);
                          });
         QObject::connect(SaveTimer, &QTimer::timeout, Content,
-                         [] { SaveConfiguration(); });
+                         [] {
+                           if (AegisNT::HasPremiumAccess())
+                             SaveConfiguration();
+                         });
         QObject::connect(ValueSlider, &QSlider::valueChanged, Content,
                          [ValueLabel, Key, Suffix, PreviewTimer, SaveTimer,
                           ThemeUiSyncing](int Value) {
                            ValueLabel->setText(QString::number(Value) + Suffix);
-                           if (*ThemeUiSyncing)
+                           if (*ThemeUiSyncing || !AegisNT::HasPremiumAccess())
                              return;
                            SetConfigurationValueTransient("Theme", Key, Value);
                            PreviewTimer->start();
@@ -546,6 +622,8 @@ QWidget *CreateSettingsPage() {
       [Content, DarkMode, ThemePreset, PresetIndexForId, BackgroundMaterial,
        WallpaperPath, ClearWallpaper, WallpaperMode, CornerRadius, FontScale,
        Density, WallpaperOpacity, BackgroundAnimation, SyncShaderControls, SyncThemeColorButtons, ThemeUiSyncing] {
+        if (!AegisNT::HasPremiumAccess())
+          return;
         QJsonObject ThemeObject = ConfigurationSection("Theme");
         ApplyDefaultThemeValues(ThemeObject, DarkMode->isChecked());
         ThemeObject.insert("WallpaperPath", "");
@@ -590,6 +668,53 @@ QWidget *CreateSettingsPage() {
                 .toInt());
         *ThemeUiSyncing = false;
         QueueThemeApply(Content->window(), true, true);
+      });
+
+  QList<QWidget *> QtThemeWidgets;
+  for (int Index = QtThemeStart; Index < Layout->count(); ++Index) {
+    if (auto *Widget = Layout->itemAt(Index)->widget()) {
+      Widget->setProperty("QtThemeOnly", true);
+      QtThemeWidgets.append(Widget);
+    }
+  }
+  const auto LastThemeRenderer = std::make_shared<int>(-1);
+  const auto LastPremiumAccess = std::make_shared<int>(-1);
+  const auto SyncQtThemeVisibility = [Renderer, QtThemeWidgets, LastThemeRenderer,
+                                      LastPremiumAccess, RendererAccessNotice, SyncShaderControls] {
+    const bool Premium = AegisNT::HasPremiumAccess();
+    Renderer->setEnabled(Premium);
+    RendererAccessNotice->setVisible(!Premium);
+    if (!Premium && Renderer->currentIndex() != 1) {
+      const QSignalBlocker Blocker(Renderer);
+      Renderer->setCurrentIndex(1);
+    }
+    const int Choice = Renderer->currentIndex();
+    if (*LastThemeRenderer == Choice && *LastPremiumAccess == int(Premium))
+      return;
+    *LastThemeRenderer = Choice;
+    *LastPremiumAccess = int(Premium);
+    for (auto *Widget : QtThemeWidgets) {
+      Widget->setEnabled(Premium);
+      Widget->setVisible(Premium && Choice == 0);
+      if (!Premium)
+        for (auto *Timer : Widget->findChildren<QTimer *>())
+          Timer->stop();
+    }
+    SyncShaderControls();
+  };
+  QObject::connect(Renderer, &ComboBox::currentIndexChanged, Content,
+                   SyncQtThemeVisibility);
+  SyncQtThemeVisibility();
+  // The window owner may set its actual renderer with QSignalBlocker after
+  // this factory returns, before the first frame is produced.
+  QTimer::singleShot(0, Content, SyncQtThemeVisibility);
+  const QPointer<QWidget> SettingsAccessGuard(Content);
+  AegisNT::ApplicationContext().AccountSessionListeners.push_back(
+      [SettingsAccessGuard, SyncQtThemeVisibility]() -> bool {
+        if (!SettingsAccessGuard)
+          return false;
+        SyncQtThemeVisibility();
+        return true;
       });
 
   AddSection("Module paths");
@@ -720,30 +845,41 @@ QWidget *CreateSettingsPage() {
   HotkeyLayout->setContentsMargins(0, 0, 0, 0);
   HotkeyLayout->setSpacing(8);
   auto *HotkeyEdit = new FluentKeySequenceEdit;
+  HotkeyEdit->setObjectName("MainWindowHotkeyEdit");
   HotkeyEdit->setMaximumSequenceLength(1);
   HotkeyEdit->setMinimumWidth(180);
   HotkeyEdit->setKeySequence(QKeySequence(
       ConfigurationValue("Application", "HotkeyToggle", "").toString(),
       QKeySequence::PortableText));
   auto *HotkeyApply = MakeButton("Apply");
+  HotkeyApply->setObjectName("MainWindowHotkeyApply");
+  auto *HotkeyClear = MakeButton("Clear");
+  HotkeyClear->setObjectName("MainWindowHotkeyClear");
+  HotkeyClear->setProperty("NlKeySequenceClear", true);
   HotkeyLayout->addWidget(HotkeyEdit);
   HotkeyLayout->addWidget(HotkeyApply);
+  HotkeyLayout->addWidget(HotkeyClear);
   AddSetting("Toggle window hotkey",
              "Global shortcut that shows or hides the window (for example "
              "Ctrl+Alt+A). Requires at least one modifier.",
              HotkeyControl);
 
   auto *HotkeyEnabled = new SwitchButton;
+  HotkeyEnabled->setObjectName("MainWindowHotkeyEnabled");
   HotkeyEnabled->setChecked(IsToggleHotkeyEnabled());
   AddSetting("Enable toggle hotkey",
              "Register the shortcut above as a system-wide hotkey.",
              HotkeyEnabled);
   QObject::connect(HotkeyEnabled, &SwitchButton::checkedChanged, Content,
-                   [Content](bool Checked) {
+                   [Content, HotkeyEnabled](bool Checked) {
+                     const auto Before = ConfigurationSection("Application").value("HotkeyToggleEnabled");
                      SetConfigurationValue("Application",
                                            "HotkeyToggleEnabled", Checked);
                      const QString Error = ApplyRuntimeHotkeyConfiguration();
                      if (!Error.isEmpty()) {
+                       SetConfigurationValue("Application", "HotkeyToggleEnabled", Before);
+                       const QSignalBlocker Blocker(HotkeyEnabled);
+                       HotkeyEnabled->setChecked(IsToggleHotkeyEnabled());
                        ShowErrorNotice(Content, "Settings", Error);
                        return;
                      }
@@ -751,32 +887,109 @@ QWidget *CreateSettingsPage() {
                                        Checked ? "Toggle hotkey enabled."
                                                : "Toggle hotkey disabled.");
                    });
-  QObject::connect(
-      HotkeyApply, &QPushButton::clicked, Content,
-      [Content, HotkeyEdit, HotkeyEnabled] {
-        const QString Sequence =
-            HotkeyEdit->keySequence().toString(QKeySequence::PortableText);
-        SetConfigurationValue("Application", "HotkeyToggle", Sequence);
-        {
-          const QSignalBlocker Blocker(HotkeyEnabled);
-          HotkeyEnabled->setChecked(IsToggleHotkeyEnabled());
-        }
-        const QString Error = ApplyRuntimeHotkeyConfiguration();
-        if (!Error.isEmpty()) {
-          ShowErrorNotice(Content, "Settings", Error);
-          return;
-        }
-        ShowSuccessNotice(
-            Content, "Settings",
-            Sequence.isEmpty()
-                ? QString("Toggle hotkey cleared.")
-                : QString("Toggle hotkey set to %1.").arg(Sequence));
-      });
+  const auto ApplyToggleShortcut = [Content, HotkeyEdit, HotkeyEnabled] {
+    const QString Sequence =
+        HotkeyEdit->keySequence().toString(QKeySequence::PortableText);
+    const auto Before = ConfigurationSection("Application").value("HotkeyToggle");
+    SetConfigurationValue("Application", "HotkeyToggle", Sequence);
+    const QString Error = ApplyRuntimeHotkeyConfiguration();
+    if (!Error.isEmpty())
+      SetConfigurationValue("Application", "HotkeyToggle", Before);
+    {
+      const QSignalBlocker Blocker(HotkeyEnabled);
+      HotkeyEnabled->setChecked(IsToggleHotkeyEnabled());
+    }
+    if (!Error.isEmpty()) {
+      ShowErrorNotice(Content, "Settings", Error);
+      return;
+    }
+    ShowSuccessNotice(Content, "Settings", Sequence.isEmpty()
+        ? QString("Toggle hotkey cleared.")
+        : QString("Toggle hotkey set to %1.").arg(Sequence));
+  };
+  QObject::connect(HotkeyApply, &QPushButton::clicked, Content, ApplyToggleShortcut);
+  QObject::connect(HotkeyClear, &QPushButton::clicked, Content,
+                   [HotkeyEdit, ApplyToggleShortcut] {
+                     HotkeyEdit->clear();
+                     ApplyToggleShortcut();
+                   });
+
+  auto *ChatHotkeyControl = new QWidget;
+  auto *ChatHotkeyLayout = new QHBoxLayout(ChatHotkeyControl);
+  ChatHotkeyLayout->setContentsMargins(0, 0, 0, 0);
+  ChatHotkeyLayout->setSpacing(8);
+  auto *ChatHotkeyEdit = new FluentKeySequenceEdit;
+  ChatHotkeyEdit->setObjectName("ChatWindowHotkeyEdit");
+  ChatHotkeyEdit->setMaximumSequenceLength(1);
+  ChatHotkeyEdit->setMinimumWidth(180);
+  ChatHotkeyEdit->setKeySequence(QKeySequence(
+      ConfigurationValue("Application", "HotkeyChat", "").toString(),
+      QKeySequence::PortableText));
+  auto *ChatHotkeyApply = MakeButton("Apply");
+  ChatHotkeyApply->setObjectName("ChatWindowHotkeyApply");
+  auto *ChatHotkeyClear = MakeButton("Clear");
+  ChatHotkeyClear->setObjectName("ChatWindowHotkeyClear");
+  ChatHotkeyClear->setProperty("NlKeySequenceClear", true);
+  ChatHotkeyLayout->addWidget(ChatHotkeyEdit);
+  ChatHotkeyLayout->addWidget(ChatHotkeyApply);
+  ChatHotkeyLayout->addWidget(ChatHotkeyClear);
+  AddSetting("Chat window hotkey",
+             "Global shortcut that opens or restores Chat (for example Ctrl+Alt+C). Requires sign-in and at least one modifier.",
+             ChatHotkeyControl);
+
+  auto *ChatHotkeyEnabled = new SwitchButton;
+  ChatHotkeyEnabled->setObjectName("ChatWindowHotkeyEnabled");
+  ChatHotkeyEnabled->setChecked(IsChatHotkeyEnabled());
+  AddSetting("Enable Chat hotkey",
+             "Register the shortcut above as a system-wide hotkey.",
+             ChatHotkeyEnabled);
+  QObject::connect(ChatHotkeyEnabled, &SwitchButton::checkedChanged, Content,
+                   [Content, ChatHotkeyEnabled](bool Checked) {
+                     const auto Before = ConfigurationSection("Application").value("HotkeyChatEnabled");
+                     SetConfigurationValue("Application", "HotkeyChatEnabled", Checked);
+                     const QString Error = ApplyRuntimeChatHotkeyConfiguration();
+                     if (!Error.isEmpty()) {
+                       SetConfigurationValue("Application", "HotkeyChatEnabled", Before);
+                       const QSignalBlocker Blocker(ChatHotkeyEnabled);
+                       ChatHotkeyEnabled->setChecked(IsChatHotkeyEnabled());
+                       ShowErrorNotice(Content, "Settings", Error);
+                       return;
+                     }
+                     ShowSuccessNotice(Content, "Settings",
+                                       Checked ? "Chat hotkey enabled." : "Chat hotkey disabled.");
+                   });
+  const auto ApplyChatShortcut = [Content, ChatHotkeyEdit, ChatHotkeyEnabled] {
+    const QString Sequence =
+        ChatHotkeyEdit->keySequence().toString(QKeySequence::PortableText);
+    const auto Before = ConfigurationSection("Application").value("HotkeyChat");
+    SetConfigurationValue("Application", "HotkeyChat", Sequence);
+    const QString Error = ApplyRuntimeChatHotkeyConfiguration();
+    if (!Error.isEmpty())
+      SetConfigurationValue("Application", "HotkeyChat", Before);
+    {
+      const QSignalBlocker Blocker(ChatHotkeyEnabled);
+      ChatHotkeyEnabled->setChecked(IsChatHotkeyEnabled());
+    }
+    if (!Error.isEmpty()) {
+      ShowErrorNotice(Content, "Settings", Error);
+      return;
+    }
+    ShowSuccessNotice(Content, "Settings", Sequence.isEmpty()
+        ? QString("Chat hotkey cleared.")
+        : QString("Chat hotkey set to %1.").arg(Sequence));
+  };
+  QObject::connect(ChatHotkeyApply, &QPushButton::clicked, Content, ApplyChatShortcut);
+  QObject::connect(ChatHotkeyClear, &QPushButton::clicked, Content,
+                   [ChatHotkeyEdit, ApplyChatShortcut] {
+                     ChatHotkeyEdit->clear();
+                     ApplyChatShortcut();
+                   });
 
   auto *OpacityControl = new QWidget;
   auto *OpacityLayout = new QHBoxLayout(OpacityControl);
   OpacityLayout->setContentsMargins(0, 0, 0, 0);
   auto *Opacity = new Slider(Qt::Horizontal);
+  Opacity->setObjectName("SettingsOpacity");
   Opacity->setRange(35, 100);
   Opacity->setValue(qRound(
       ConfigurationValue("Application", "Opacity", 1.0).toDouble() * 100.0));
@@ -810,17 +1023,6 @@ QWidget *CreateSettingsPage() {
   AddSetting("Author", "Application author.",
              new StrongBodyLabel("RegistryEdit"));
 
-  const auto ResolveUpdateServerAddress = []() -> QString {
-    QString Address =
-        ConfigurationValue("LicenseServer", "Address", "http://localhost:8888")
-            .toString()
-            .trimmed();
-    while (Address.endsWith('/'))
-      Address.chop(1);
-    if (Address.isEmpty())
-      Address = "http://localhost:8888";
-    return Address;
-  };
   const auto LocalVersion = []() -> QString {
     return KApplicationVersion;
   };
@@ -864,7 +1066,7 @@ QWidget *CreateSettingsPage() {
   QObject::connect(
       CheckUpdateButton, &QPushButton::clicked, Content,
       [Content, CloudVersionLabel, UpdateButton, CheckUpdateButton,
-       ShowVersionNotice, ResolveUpdateServerAddress, LocalVersion,
+       ShowVersionNotice, LocalVersion,
        UpdateState] {
         *UpdateState = {};
         CloudVersionLabel->setText("-");
@@ -872,14 +1074,14 @@ QWidget *CreateSettingsPage() {
         CheckUpdateButton->setEnabled(false);
         QNetworkAccessManager *Manager = new QNetworkAccessManager(Content);
         QNetworkRequest VersionRequest{
-            QUrl(ResolveUpdateServerAddress() + "/GetLatestVersion")};
+            QUrl(AuthServerAddress() + "/GetLatestVersion")};
         VersionRequest.setTransferTimeout(15000);
         QNetworkReply *Reply = Manager->get(VersionRequest);
         QObject::connect(
             Reply, &QNetworkReply::finished, Content,
             [Content, CloudVersionLabel, UpdateButton, Manager, Reply,
              ShowVersionNotice, CheckUpdateButton, LocalVersion,
-             ResolveUpdateServerAddress, UpdateState] {
+             UpdateState] {
               Reply->deleteLater();
               Manager->deleteLater();
               CheckUpdateButton->setEnabled(true);
@@ -929,7 +1131,7 @@ QWidget *CreateSettingsPage() {
               }
               QUrl DownloadUrl(DownloadUrlText);
               if (DownloadUrl.isRelative())
-                DownloadUrl = QUrl(ResolveUpdateServerAddress()).resolved(
+                DownloadUrl = QUrl(AuthServerAddress()).resolved(
                     DownloadUrl);
               const QString Scheme = DownloadUrl.scheme().toLower();
               if (!DownloadUrl.isValid() || DownloadUrl.host().isEmpty() ||
@@ -942,8 +1144,8 @@ QWidget *CreateSettingsPage() {
                 return;
               }
               CloudVersionLabel->setText(CloudVersion);
-              int LocalSuffix = 0;
-              int CloudSuffix = 0;
+              qsizetype LocalSuffix = 0;
+              qsizetype CloudSuffix = 0;
               const QVersionNumber Local = QVersionNumber::fromString(
                   LocalVersion(), &LocalSuffix);
               const QVersionNumber Cloud =
@@ -1124,5 +1326,6 @@ QWidget *CreateSettingsPage() {
   Scroll->setFrameShape(QFrame::NoFrame);
   Scroll->viewport()->setAutoFillBackground(false);
   Scroll->setWidget(Content);
+  new SettingsPageLayoutFilter(Scroll, Content, SyncQtThemeVisibility);
   return WrapPage(Scroll);
 }

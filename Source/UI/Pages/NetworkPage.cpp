@@ -259,8 +259,10 @@ void ShowAddFirewallRuleDialog(QWidget *Parent, int PrefillPort,
   NameEdit->setPlaceholderText("Rule name (required)");
   auto *ActionBox = new ComboBox;
   ActionBox->addItems({"Block", "Permit"});
+  ActionBox->setCurrentIndex(0);
   auto *ProtocolBox = new ComboBox;
   ProtocolBox->addItems({"Any", "TCP", "UDP"});
+  ProtocolBox->setCurrentIndex(0);
   if (PrefillBaseProtocol == "TCP")
     ProtocolBox->setCurrentIndex(1);
   else if (PrefillBaseProtocol == "UDP")
@@ -272,8 +274,10 @@ void ShowAddFirewallRuleDialog(QWidget *Parent, int PrefillPort,
   auto *DirectionBox = new ComboBox;
   DirectionBox->addItems({"Both directions", "Outbound only",
                           "Inbound only"});
+  DirectionBox->setCurrentIndex(0);
   auto *FamilyBox = new ComboBox;
   FamilyBox->addItems({"IPv4 + IPv6", "IPv4 only", "IPv6 only"});
+  FamilyBox->setCurrentIndex(0);
   if (PrefillV6)
     FamilyBox->setCurrentIndex(2);
   auto *Ipv4Edit = new LineEdit;
@@ -407,7 +411,7 @@ struct NetworkPageWidget : AegisNT::PageBase {
   }
 };
 
-} // namespace
+} // 命名空间
 
 QWidget *CreateNetworkControlPage() {
   auto *Page = new NetworkPageWidget;
@@ -533,7 +537,7 @@ QWidget *CreateNetworkControlPage() {
     SetRefreshUiState(RefreshButton, Ring, Status, true, "Refresh",
                       "Refreshing", "Ready", "Enumerating connections...");
     QPointer<NetworkPageWidget> Guard(Page);
-    std::thread([Guard, ConnRows, RepopulateConnections, RefreshButton, Ring,
+    AegisNT::StartBackgroundWork([Guard, ConnRows, RepopulateConnections, RefreshButton, Ring,
                  Status] {
       const auto Rows = CollectConnectionRows();
       QMetaObject::invokeMethod(
@@ -547,7 +551,7 @@ QWidget *CreateNetworkControlPage() {
             SetRefreshUiState(RefreshButton, Ring, Status, false, "Refresh",
                               "Refreshing", "Ready", "Ready");
           });
-    }).detach();
+    });
   };
 
   // 规则刷新：输出 blob 约 38 KB，故用堆分配承载。
@@ -559,7 +563,7 @@ QWidget *CreateNetworkControlPage() {
     RefreshRulesButton->setEnabled(false);
     RulesStatus->setText("Querying kernel firewall rules...");
     QPointer<NetworkPageWidget> Guard(Page);
-    std::thread([Guard, RulesTable, RefreshRulesButton, RemoveRuleButton,
+    AegisNT::StartBackgroundWork([Guard, RulesTable, RefreshRulesButton, RemoveRuleButton,
                  ClearRulesButton, RulesStatus] {
       auto Output = std::make_unique<FIREWALL_RULE_OUTPUT>();
       const BOOL Success =
@@ -651,7 +655,7 @@ QWidget *CreateNetworkControlPage() {
                 : QString("%1 kernel filter(s) across ALE layers.").arg(Count);
             RulesStatus->setText(Message);
           });
-    }).detach();
+    });
   };
 
   const auto ShowAddRule = [Page](int PrefillPort,

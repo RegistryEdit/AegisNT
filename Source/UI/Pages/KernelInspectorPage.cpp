@@ -192,6 +192,7 @@ QWidget *CreateKernelInspectorPage() {
     ControlLayout->addWidget(ControlHeader);
 
     KernelControlsUi->Table = MakeTable({"Field", "Value", "Detail"});
+    KernelControlsUi->Table->model()->setProperty("LanguageMessageColumns", QStringList{"Value"});
     KernelControlsUi->Table->setSortingEnabled(false);
     KernelControlsUi->Table->setWordWrap(true);
     KernelControlsUi->Table->setTextElideMode(Qt::ElideRight);
@@ -599,9 +600,9 @@ QWidget *CreateKernelInspectorPage() {
                  : QString("Win32 error %1")
                        .arg(KernelControlCache->PatchGuardError));
 
-      /* ---- 早期 bugcheck 拦截（ByePg 式主路径）----
-         该路径劫持 HAL 私有派发表，在 PG 校验失败触发 bugcheck 时恢复执行流，
-         因此"是否启用"与"已吃掉多少次 bugcheck"是判断 PG 绕过是否真正生效的
+      /* ---- 早期错误检查拦截（ByePg 式主路径）----
+         该路径劫持 HAL 私有派发表，在 PG 校验失败触发错误检查时恢复执行流，
+         因此"是否启用"与"已吃掉多少次错误检查"是判断 PG 绕过是否真正生效的
          关键指标：仅 KPRCB 上下文清零成功、但拦截未启用时，PG 触发仍会蓝屏。
 
          Detail 里必须能看出"卡在哪一步"：ResolveStage 是位掩码，
@@ -637,7 +638,7 @@ QWidget *CreateKernelInspectorPage() {
                                                                     : "Disabled")
                  : "-",
              KernelControlCache->PatchGuardOk
-                 ? QString("%1, HAL v%2, hooks %3, status 0x%4, critical %5")
+                 ? QString("%1, HAL layout %2, hooks %3, status 0x%4, critical %5")
                        .arg(DescribeStage(
                            KernelControlCache->PatchGuard.ResolveStage))
                        .arg(KernelControlCache->PatchGuard.HalVersion)
@@ -732,7 +733,7 @@ QWidget *CreateKernelInspectorPage() {
                  : QString());
 
       /* ---- PPN 路径（第三路径）：PG 代码页 NX 化 + #PF 拦截 ----
-         该路径把 PG 校验例程所在可执行页置 NX，并 Hook #PF，PG 取指到这些页
+         该路径把 PG 校验例程所在可执行页置 NX，并挂钩 #PF，PG 取指到这些页
          时抛 #PF。TargetCount 为已 NX 页数，NxFaults 为命中并处理次数。 */
       const int Row8 = KernelControlsUi->Table->rowCount();
       KernelControlsUi->Table->insertRow(Row8);
@@ -837,7 +838,7 @@ QWidget *CreateKernelInspectorPage() {
             : KernelControlCache->PatchGuard.DpcStatus != 0
                   ? QString("Not scanned")
                   : QString::number(KernelControlCache->PatchGuard.DpcFound);
-    /* 拦截摘要：区分"仅清零上下文"与"已建立 bugcheck 拦截"——
+    /* 拦截摘要：区分"仅清零上下文"与"已建立错误检查拦截"——
        后者才是 PG 触发时不再蓝屏的关键。 */
     /* 清零来源摘要：避免误清零，把来源直接标在总览里。 */
     /* PPN 摘要：页数 + 命中次数。 */
@@ -995,7 +996,7 @@ QWidget *CreateKernelInspectorPage() {
         Loading->show();
         Loading->start();
         QPointer<QWidget> SafePage(Page);
-        std::thread([SafePage, Refresh, Status, LoadStatus, Loading, State,
+        AegisNT::StartBackgroundWork([SafePage, Refresh, Status, LoadStatus, Loading, State,
                      KernelControlsUi, KernelControlCache,
                      ApplyKernelControlView, ApplyFilter, SyncTable, SyncCount,
                      SessTable, SessCount, RefreshController] {
@@ -1051,8 +1052,8 @@ QWidget *CreateKernelInspectorPage() {
           }
 
           std::vector<std::tuple<ULONG, ULONG, ULONG, QString>> SessEntries;
-          // WTS supplies the real station name and connection state on both
-          // Windows versions. The process snapshot is a fallback only.
+          // WTS 在两个 Windows 版本上均提供真实的窗口站名称和连接状态。
+          // 进程快照仅作为回退方案。
           if (!EnumerateSessionsFallback(SessEntries)) {
             BYTE SessBuf[KernelInspectorData::SessionBufferBytes] = {};
             ULONG SessReturned = 0;
@@ -1062,8 +1063,8 @@ QWidget *CreateKernelInspectorPage() {
                                                         SessEntries);
             }
           }
-          // The kernel directory query covers global objects; include the
-          // current session's BaseNamedObjects even when it returned data.
+          // 内核目录查询覆盖全局对象；即使已返回数据，
+          // 也应包含当前会话的 BaseNamedObjects。
           EnumerateSyncObjectsFallback(SyncEntries);
           KernelInspectorData::DeduplicateSyncObjects(SyncEntries);
 
@@ -1077,10 +1078,10 @@ QWidget *CreateKernelInspectorPage() {
                SessTable, SessCount, SessEntries = std::move(SessEntries)]() mutable {
                 if (!SafePage)
                   return;
-                // Commit the control-state snapshot in the same GUI callback
-                // that publishes the inventory tables. This prevents the
-                // header from remaining in its initial Loading state when the
-                // lower tables have already been populated.
+                // 在发布清单表格的同一个 GUI 回调中，
+                // 提交控制状态快照。这样可以防止
+                // 下方表格已填充完毕时，头部仍停留在
+                // 初始的加载中状态。
                 *KernelControlCache = KernelState;
                 ApplyKernelControlView();
                 const auto Hex = [](qulonglong Value) {
@@ -1258,7 +1259,7 @@ QWidget *CreateKernelInspectorPage() {
                   SessTable->selectRow(0);
               },
               Qt::QueuedConnection);
-        }).detach();
+        });
       });
   QObject::connect(
       SessTable, &QTableWidget::itemSelectionChanged, Page,
@@ -1557,7 +1558,7 @@ QWidget *CreateKernelInspectorPage() {
     Loading->show();
     Loading->start();
     QPointer<QWidget> SafePage(Page);
-    std::thread([SafePage, Refresh, Status, LoadStatus, Loading,
+    AegisNT::StartBackgroundWork([SafePage, Refresh, Status, LoadStatus, Loading,
                  SetKernelControlButtonsEnabled, ActionName,
                  Action = std::move(Action)]() mutable {
       const bool Success = Action();
@@ -1604,7 +1605,7 @@ QWidget *CreateKernelInspectorPage() {
             }
           },
           Qt::QueuedConnection);
-    }).detach();
+    });
   };
   const auto RunPatchGuardDpcApc =
       [Page, Refresh, Status, LoadStatus, Loading,
@@ -1617,7 +1618,7 @@ QWidget *CreateKernelInspectorPage() {
         Loading->show();
         Loading->start();
         QPointer<QWidget> SafePage(Page);
-        std::thread([SafePage, Refresh, Status, LoadStatus, Loading,
+        AegisNT::StartBackgroundWork([SafePage, Refresh, Status, LoadStatus, Loading,
                      SetKernelControlButtonsEnabled, LastDpcApcResult,
                      ApplyKernelControlView] {
           DPC_CANCEL_OUTPUT DpcOutput{};
@@ -1675,7 +1676,7 @@ QWidget *CreateKernelInspectorPage() {
                 QTimer::singleShot(0, Refresh, &QPushButton::click);
               },
               Qt::QueuedConnection);
-        }).detach();
+        });
       };
   const auto RunPatchGuardTrigger = [Page, Refresh, Status, LoadStatus, Loading,
                                      SetKernelControlButtonsEnabled]() {
@@ -1687,7 +1688,7 @@ QWidget *CreateKernelInspectorPage() {
     Loading->show();
     Loading->start();
     QPointer<QWidget> SafePage(Page);
-    std::thread([SafePage, Refresh, Status, LoadStatus, Loading,
+    AegisNT::StartBackgroundWork([SafePage, Refresh, Status, LoadStatus, Loading,
                  SetKernelControlButtonsEnabled] {
       IDT_LIMIT_OUTPUT IdtOut{};
       const bool Success = SetIdtLimit();
@@ -1718,7 +1719,7 @@ QWidget *CreateKernelInspectorPage() {
             QTimer::singleShot(0, Refresh, &QPushButton::click);
           },
           Qt::QueuedConnection);
-    }).detach();
+    });
   };
   QObject::connect(KernelControlsUi->EnableDebug, &QPushButton::clicked, Page,
                    [RunKernelControlAction] {

@@ -7,8 +7,17 @@
 namespace AegisNT {
 
 AppContext &ApplicationContext() {
-  static AppContext Context;
-  return Context;
+  // 有意泄漏的堆单例：DLL 形态常驻宿主进程，进程退出阶段的静态析构
+  // 会在此处销毁 Qt 状态（此时 QApplication 已销毁/加载器锁持有中），
+  // 触发 abort/fail-fast 并连带宿主崩溃。泄漏后析构永不执行，
+  // 进程退出时由操作系统直接回收内存。
+  static AppContext *Context = new AppContext;
+  return *Context;
+}
+
+bool HasPremiumAccess() {
+  const auto &Account = ApplicationContext().Account;
+  return Account.IsLoggedIn && Account.Premium;
 }
 
 void NotifyAccountSessionChanged() {
@@ -31,4 +40,4 @@ void NotifyUserTitleChanged(const QString &UserName, const QString &Title) {
   }
 }
 
-} // namespace AegisNT
+} // 命名空间 AegisNT

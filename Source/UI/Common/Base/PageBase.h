@@ -86,4 +86,4 @@ private:
     std::atomic_bool m_refreshing;
 };
 
-} // namespace AegisNT
+} // 命名空间 AegisNT

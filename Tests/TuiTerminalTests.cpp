@@ -52,7 +52,7 @@ QString DecryptPassword(const QString &Text) { return Text; }
 QString Sha256Hex(const QString &Text) { return Text; }
 void HandleLoginSuccess(void *, const QJsonObject &, const QString &,
                         const QString &, bool, bool) {}
-} // namespace
+} // 命名空间
 
 namespace AegisNT {
 void NotifyAccountSessionChanged() { ++SessionChanges; }
@@ -94,10 +94,10 @@ bool AskLine(const std::string &, bool, std::string &Line) {
   Line = Answer.Text;
   return Answer.Accepted;
 }
-} // namespace Tui
-} // namespace AegisNT
+} // 命名空间 Tui
+} // 命名空间 AegisNT
 
-// Exercise the production implementation, not a duplicated parser or renderer.
+// 测试实际实现，而非重复实现的解析器或渲染器。
 #include "../Source/Tui/TuiSession.cpp"
 #include "../Source/Tui/TuiWidgets.cpp"
 
@@ -412,7 +412,7 @@ int main() {
     Check(TerminalCompletions("show | co", Complete) ==
               std::vector<std::string>{"show | copy"},
           "copy pipeline stage completes");
-    // Simulate conhost's measured ambiguous and combining widths.
+    // 模拟 conhost 实测的歧义宽度与组合字符宽度。
     TerminalNativeCellWidth = [](char32_t C) { return C == U'…' || C == U'·' ? 2 : C == 0x301 ? 1 : -1; };
     VtEnabled = true;
     for (int Width : {40, 80, 120}) {

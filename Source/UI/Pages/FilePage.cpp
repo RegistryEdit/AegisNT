@@ -3,73 +3,6 @@
 // 支持删除/重命名（含 POSIX 语义处理已锁定映像）、
 // 受保护文件路径规则增删（经 AegisCore/Sentinel 驱动）。
 // ============================================================
-#ifndef FileDispositionInfoEx
-#define FileDispositionInfoEx ((FILE_INFO_BY_HANDLE_CLASS)21)
-#endif
-#ifndef FileRenameInfoEx
-#define FileRenameInfoEx ((FILE_INFO_BY_HANDLE_CLASS)22)
-#endif
-#ifndef FILE_DISPOSITION_FLAG_DELETE
-#define FILE_DISPOSITION_FLAG_DELETE 0x00000001
-#endif
-#ifndef FILE_DISPOSITION_FLAG_POSIX_SEMANTICS
-#define FILE_DISPOSITION_FLAG_POSIX_SEMANTICS 0x00000002
-#endif
-#ifndef FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE
-#define FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE 0x00000010
-#endif
-#ifndef FILE_RENAME_FLAG_POSIX_SEMANTICS
-#define FILE_RENAME_FLAG_POSIX_SEMANTICS 0x00000001
-#endif
-
-static bool NtfsTryPosixRename(HANDLE FileHandle) {
-  static const size_t NameChars = 32;
-  std::vector<BYTE> Buffer(sizeof(FILE_RENAME_INFO) + NameChars * sizeof(WCHAR),
-                           0);
-  auto *RenameInfo = reinterpret_cast<PFILE_RENAME_INFO>(Buffer.data());
-  RenameInfo->ReplaceIfExists = TRUE;
-  RenameInfo->Flags = FILE_RENAME_FLAG_POSIX_SEMANTICS;
-  swprintf_s(RenameInfo->FileName, NameChars, L"__del_%08x",
-             static_cast<unsigned>(GetTickCount()));
-  RenameInfo->FileNameLength =
-      static_cast<DWORD>(wcsnlen_s(RenameInfo->FileName, NameChars));
-  return SetFileInformationByHandle(FileHandle, FileRenameInfoEx, RenameInfo,
-                                    static_cast<DWORD>(Buffer.size())) != 0;
-}
-
-static bool NtfsForceDeleteFile(const std::wstring &Path) {
-  const DWORD Attributes = GetFileAttributesW(Path.c_str());
-  if (Attributes != INVALID_FILE_ATTRIBUTES &&
-      (Attributes & FILE_ATTRIBUTE_READONLY) != 0)
-    SetFileAttributesW(Path.c_str(),
-                       Attributes & ~FILE_ATTRIBUTE_READONLY);
-
-  HANDLE FileHandle = CreateFileW(
-      Path.c_str(), DELETE | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE,
-      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-      OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
-      nullptr);
-  if (FileHandle == INVALID_HANDLE_VALUE)
-    return false;
-
-  FILE_DISPOSITION_INFO_EX Disposition{};
-  Disposition.Flags = FILE_DISPOSITION_FLAG_DELETE |
-                      FILE_DISPOSITION_FLAG_POSIX_SEMANTICS |
-                      FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE;
-  BOOL Ok = SetFileInformationByHandle(FileHandle, FileDispositionInfoEx,
-                                       &Disposition, sizeof(Disposition));
-  if (!Ok) {
-    // 映像节区被锁定的文件（正在运行的 EXE）：先按 POSIX 语义改名为
-    // 临时名，再重试删除处置。
-    if (NtfsTryPosixRename(FileHandle))
-      Ok = SetFileInformationByHandle(FileHandle, FileDispositionInfoEx,
-                                      &Disposition, sizeof(Disposition));
-  }
-  CloseHandle(FileHandle);
-  return Ok != 0;
-}
-
-
 class FileExplorerPage final : public AegisNT::PageBase {
   struct ProtectedFileEntry {
     QString DisplayPath;
@@ -524,106 +457,88 @@ private:
 
   void DeleteSelection() {
     const QStringList Paths = SelectedPaths();
-    if (Paths.isEmpty())
-      return;
-    const QString Prompt =
-        QString("Permanently delete %1 selected item(s)?").arg(Paths.size());
-    if (!ShowConfirmDialog(this, "Delete", Prompt, "Yes", "No"))
-      return;
-    QStringList Failures;
-    for (const QString &Path : Paths) {
-      const QFileInfo Information(Path);
-      const bool Removed = Information.isDir() ? QDir(Path).removeRecursively()
-                                               : QFile::remove(Path);
-      if (!Removed)
-        Failures.append(Information.fileName());
-    }
-    if (!Failures.isEmpty())
-      ShowErrorNotice(this, "Delete",
-                      "Failed to delete:\n" + Failures.join("\n"));
-    else
-      ShowSuccessNotice(this, "Delete",
-                        QString("Deleted %1 item(s).").arg(Paths.size()));
+    if (Paths.isEmpty()) return;
+    auto Spec = AegisNT::FileOperations().Describe(
+        Paths, false);
+    QPointer<FileExplorerPage> Guard(this);
+    auto *Dialog = new AegisNT::OperationModeDialog(window(), std::move(Spec),
+        [Paths, Guard](const AegisNT::OperationSelection &Selection) {
+          auto Task = AegisNT::SubmitOperation("File / " + Selection.ModeId,
+              [Paths, Selection](AegisNT::OperationTask &Task) {
+                AegisNT::FileOperations().Execute(Paths, Selection, Task);
+              });
+          if (Guard) ObserveOperation(Guard, Task);
+        });
+    Dialog->open();
   }
 
-  void DeleteSelectionR0() {
+  void InspectSelection(bool Occupants) {
     const QStringList Paths = SelectedPaths();
-    if (Paths.isEmpty())
-      return;
-    const QString Prompt =
-        QString("Force delete %1 selected item(s) through the kernel driver?")
-            .arg(Paths.size());
-    if (!ShowConfirmDialog(this, "Delete (R0)", Prompt, "Yes", "No"))
-      return;
-    QStringList Failures;
-    for (const QString &Path : Paths) {
-      const std::wstring WidePath =
-          QDir::toNativeSeparators(Path).toStdWString();
-      if (!DeletePathR0(Path))
-        Failures.append(QString("%1 (error %2)")
-                            .arg(QFileInfo(Path).fileName())
-                            .arg(G_LastAegisCoreError));
-    }
-    if (!Failures.isEmpty())
-      ShowErrorNotice(this, "Delete (R0)",
-                      "Failed to force delete:\n" + Failures.join("\n"));
-    else
-      ShowSuccessNotice(this, "Delete (R0)",
-                        QString("Force deleted %1 item(s).").arg(Paths.size()));
+    if (Paths.isEmpty()) return;
+    auto Task = AegisNT::SubmitOperation(Occupants ? "File occupants" : "File details",
+        [Paths, Occupants](AegisNT::OperationTask &Task) {
+          Task.SetTotal(Paths.size());
+          for (const auto &Path : Paths) {
+            if (Task.IsCancelled()) break;
+            Task.SetCurrent(Path);
+            Task.AddResult(Occupants ? AegisNT::FileOperations().Occupants(Path, &Task)
+                                    : AegisNT::FileOperations().Inspect(Path, true, &Task));
+          }
+        });
+    ObserveOperation(this, Task, true);
   }
 
-  void DeleteSelectionNtfs() {
-    const QStringList Paths = SelectedPaths();
-    if (Paths.isEmpty())
-      return;
-    const QString Prompt =
-        QString("Permanently delete %1 selected item(s) via NTFS POSIX "
-                "semantics?")
-            .arg(Paths.size());
-    if (!ShowConfirmDialog(this, "Delete (NTFS)", Prompt, "Yes", "No"))
-      return;
-    QStringList Failures;
-    for (const QString &Path : Paths) {
-      const std::wstring WidePath =
-          QDir::toNativeSeparators(Path).toStdWString();
-      if (!DeletePathNtfs(Path))
-        Failures.append(QString("%1 (error %2)")
-                            .arg(QFileInfo(Path).fileName())
-                            .arg(GetLastError()));
+  void ShowRecovery() {
+    const auto Records = AegisNT::FileRecoveryRecords();
+    AegisNT::OperationSpec Spec;
+    Spec.Id = "file.restore"; Spec.Title = "Restore quarantined file"; Spec.Action = "Restore";
+    for (const auto &Value : Records) {
+      const auto Record = Value.toObject();
+      if (Record.value("kind") != "quarantine" || Record.value("state") == "restored") continue;
+      Spec.Modes.append({Record.value("manifest").toString(), Record.value("original").toString(),
+                        Record.value("stored").toString(), true, {}, {}});
     }
-    if (!Failures.isEmpty())
-      ShowErrorNotice(this, "Delete (NTFS)",
-                      "Failed to delete:\n" + Failures.join("\n"));
-    else
-      ShowSuccessNotice(this, "Delete (NTFS)",
-                        QString("Deleted %1 item(s).").arg(Paths.size()));
+    Spec.Targets = {QString("%1 recovery records").arg(Spec.Modes.size())};
+    auto *Dialog = new AegisNT::OperationModeDialog(window(), Spec,
+        [Guard = QPointer<FileExplorerPage>(this)](const AegisNT::OperationSelection &Selection) {
+          auto Task = AegisNT::SubmitOperation("Restore file", [Selection](AegisNT::OperationTask &Task) {
+            AegisNT::FileOperations().Restore(Selection.ModeId, Task);
+          });
+          if (Guard) ObserveOperation(Guard, Task);
+        });
+    Dialog->open();
   }
 
-  bool DeletePathR0(const QString &Path) {
-    const QFileInfo Info(Path);
-    if (Info.isDir()) {
-      for (const QFileInfo &Child : QDir(Path).entryInfoList(
-               QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden |
-                   QDir::System))
-        if (!DeletePathR0(Child.absoluteFilePath()))
-          return false;
-    }
-    const std::wstring WidePath =
-        QDir::toNativeSeparators(Path).toStdWString();
-    return ForceDeleteFile(WidePath.c_str()) == TRUE;
-  }
-
-  bool DeletePathNtfs(const QString &Path) {
-    const QFileInfo Info(Path);
-    if (Info.isDir()) {
-      for (const QFileInfo &Child : QDir(Path).entryInfoList(
-               QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden |
-                   QDir::System))
-        if (!DeletePathNtfs(Child.absoluteFilePath()))
-          return false;
-    }
-    return NtfsForceDeleteFile(
-        QDir::toNativeSeparators(Path).toStdWString());
+  void ReleaseSelectedFileHandle() {
+    const auto Paths = SelectedPaths(); if (Paths.size() != 1) return;
+    const QString Path = Paths.first(); QPointer<FileExplorerPage> Guard(this);
+    AegisNT::SubmitOperation("Find selected file handles", [Path, Guard](AegisNT::OperationTask &Task) {
+      const auto Result = AegisNT::FileOperations().Occupants(Path, &Task); Task.AddResult(Result);
+      QMetaObject::invokeMethod(qApp, [Guard, Path, Result] {
+        if (!Guard) return;
+        AegisNT::OperationSpec Spec{"file.release", "Release selected file handle", "Close selected handle", {Path}, {}};
+        QMap<QString, QJsonObject> Handles;
+        for (const auto &Item : Result.Data.value("handles").toArray()) {
+          const auto H = Item.toObject(); const QString Id = H.value("key").toString();
+          if (H.value("creationTime").toString().isEmpty()) continue;
+          Handles.insert(Id, H);
+          Spec.Modes.append({Id, QString("PID %1 / handle %2").arg(H.value("pid").toInteger()).arg(H.value("handle").toString()),
+              "Close only this handle after rechecking process and file identity. Concurrent handle reuse remains possible.", true, {}, {}});
+        }
+        if (Spec.Modes.isEmpty()) {
+          ShowWarningNotice(Guard, "File handles", Result.Succeeded ? "No verifiable open file handles found." : Result.Detail);
+          return;
+        }
+        auto *Dialog = new AegisNT::OperationModeDialog(Guard, Spec, [Guard, Path, Handles](const AegisNT::OperationSelection &S) {
+          const auto H = Handles.value(S.ModeId);
+          auto Task = AegisNT::SubmitOperation("Close selected file handle", [H, Path](AegisNT::OperationTask &T) {
+            T.AddResult(AegisNT::FileOperations().ReleaseHandle(Path, static_cast<quint32>(H.value("pid").toInteger()),
+                H.value("creationTime").toString().toULongLong(), H.value("handle").toString().toULongLong()));
+          });
+          if (Guard) ObserveOperation(Guard, Task);
+        }); Dialog->open();
+      }, Qt::QueuedConnection);
+    });
   }
 
   bool CopyRecursively(const QString &SourcePath,
@@ -1091,23 +1006,29 @@ private:
     }
 
     auto *Menu = new RoundMenu(QString(), this);
-    auto *DeleteAction = new QAction("Delete", Menu);
-    auto *DeleteNtfsAction = new QAction("Delete (NTFS)", Menu);
-    auto *DeleteR0Action = new QAction("Delete (R0)", Menu);
+    auto *DeleteAction = new QAction("Delete...", Menu);
     auto *CopyAction = new QAction("Copy", Menu);
     auto *CopyPathAction = new QAction("Copy path", Menu);
     auto *RenameAction = new QAction("Rename", Menu);
     auto *ProtectAction = new QAction("Protect", Menu);
     auto *MonitorAction = new QAction("Monitor directory", Menu);
     const QStringList Paths = SelectedPaths();
-    DeleteNtfsAction->setEnabled(
-        !Paths.isEmpty());
-    DeleteR0Action->setEnabled(!Paths.isEmpty());
     RenameAction->setEnabled(Paths.size() == 1);
     MonitorAction->setEnabled(Paths.size() == 1);
     Menu->addAction(DeleteAction);
-    Menu->addAction(DeleteNtfsAction);
-    Menu->addAction(DeleteR0Action);
+    auto *DetailsAction = new QAction("File details / SHA-256", Menu);
+    auto *OccupantsAction = new QAction("Find file occupants", Menu);
+    auto *ReleaseAction = new QAction("Release selected file handle...", Menu);
+    ReleaseAction->setEnabled(Paths.size() == 1);
+    auto *RecoveryAction = new QAction("Restore quarantined file...", Menu);
+    Menu->addAction(DetailsAction);
+    Menu->addAction(OccupantsAction);
+    Menu->addAction(ReleaseAction);
+    Menu->addAction(RecoveryAction);
+    ConnectMenuAction(DetailsAction, this, [this] { InspectSelection(false); });
+    ConnectMenuAction(OccupantsAction, this, [this] { InspectSelection(true); });
+    ConnectMenuAction(ReleaseAction, this, [this] { ReleaseSelectedFileHandle(); });
+    ConnectMenuAction(RecoveryAction, this, [this] { ShowRecovery(); });
     Menu->addSeparator();
     Menu->addAction(CopyAction);
     Menu->addAction(CopyPathAction);
@@ -1116,9 +1037,6 @@ private:
     Menu->addAction(ProtectAction);
     Menu->addAction(MonitorAction);
     ConnectMenuAction(DeleteAction, this, [this] { DeleteSelection(); });
-    ConnectMenuAction(DeleteNtfsAction, this,
-                      [this] { DeleteSelectionNtfs(); });
-    ConnectMenuAction(DeleteR0Action, this, [this] { DeleteSelectionR0(); });
     ConnectMenuAction(CopyAction, this, [this] { CopySelection(); });
     ConnectMenuAction(CopyPathAction, this, [this] { CopySelectionPath(); });
     ConnectMenuAction(RenameAction, this, [this] { RenameSelection(); });

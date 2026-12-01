@@ -2,8 +2,8 @@
 // 控制台设置页与账号页。
 // ------------------------------------------------------------
 // 与 GUI 的 CreateSettingsPage / CreateAccountPage 一一对应：
-//   - Settings：Language / Theme / Module paths / Application /
-//     Console / About / Software update 七组逐行编辑，写入同一批
+//   - Settings：语言 / 主题 / 模块路径 / 应用程序 /
+//     控制台 / 关于 / 软件更新七组逐行编辑，写入同一批
 //     配置键（主题走 SetConfigurationValueTransient + SaveConfiguration）。
 //   - Account ：登录状态、注册、改密、改用户类型；端点与信封
 //     {success,message,data} 与 GUI 完全相同。
@@ -207,10 +207,10 @@ int MiscMatchChoice(const std::string &Text, const char *const *Labels,
   return -1;
 }
 
-} // namespace
+} // 命名空间
 
 // ============================================================
-// Settings
+// 设置
 // ============================================================
 
 class SettingsPage final : public TuiPage {
@@ -357,7 +357,7 @@ private:
         });
   }
 
-  // 布尔行：确认框翻转。Write 返回非空字符串表示失败（照原样作为 Warning）。
+  // 布尔行：确认框翻转。Write 返回非空字符串表示失败（照原样作为警告）。
   void AddToggleRow(const char *Title, const char *Description,
                     std::function<bool()> Read,
                     std::function<std::string(bool)> Write,
@@ -383,7 +383,7 @@ private:
   void BuildRows() {
     Rows_.clear();
 
-    // ---- Language ----
+    // ---- 语言 ----
     Group("Language");
     Row("Display language",
         "Choose the language used by the application interface.",
@@ -422,7 +422,7 @@ private:
               });
         });
 
-    // ---- Theme ----
+    // ---- 主题 ----
     Group("Theme");
     AddToggleRow(
         "Dark mode", "Switch between the light and dark QFluent themes.",
@@ -663,7 +663,7 @@ private:
                       [this]() { RestoreDefaultColors(); });
         });
 
-    // ---- Module paths ----
+    // ---- 模块路径 ----
     Group("Module paths");
     Row("Modules", "Select the DLL module directory.",
         [] {
@@ -742,7 +742,7 @@ private:
                          : std::string("Driver auto-load disabled.");
         });
 
-    // ---- Application ----
+    // ---- 应用程序 ----
     Group("Application");
     Row("Window size", "Configured startup dimensions.",
         [] {
@@ -804,8 +804,8 @@ private:
           SetConfigurationValue("Application", "HotkeyToggleEnabled", Enabled);
           MarkMutated();
           // GUI 模式下由主窗口重新注册；控制台里重新注册通常返回
-          // "The main window is not ready to register a hotkey."，按要求
-          // 以 Warning 呈现（配置本身已正确落盘）。
+          // “主窗口尚未准备好注册热键。”，按要求
+          // 以警告呈现（配置本身已正确落盘）。
           return MiscUtf8(ApplyRuntimeHotkeyConfiguration());
         },
         [](bool Enabled) {
@@ -855,7 +855,7 @@ private:
               });
         });
 
-    // ---- Console（本次新增）----
+    // ---- 控制台（本次新增）----
     Group("Console");
     // --console 独占模式下没有窗口可显隐：行保持只读。
     ConsoleEdit_ = ConsoleOnly_
@@ -877,7 +877,7 @@ private:
         },
         ConsoleEdit_);
 
-    // ---- About ----
+    // ---- 关于 ----
     Group("About");
     Row("Version", "Current AegisNT release.",
         [] { return MiscUtf8(KApplicationVersion); }, nullptr);
@@ -889,7 +889,7 @@ private:
         },
         nullptr);
 
-    // ---- Software update ----
+    // ---- 软件更新 ----
     Group("Software update");
     Row("Check for updates", "Query the update server for the newest release.",
         [] { return std::string("CheckUpdate"); },
@@ -1408,7 +1408,7 @@ private:
 };
 
 // ============================================================
-// Account
+// 账户
 // ============================================================
 
 class AccountPage final : public TuiPage {
@@ -1892,4 +1892,4 @@ std::unique_ptr<TuiPage> MakeAccountPage(int Index) {
   return std::make_unique<AccountPage>(Index);
 }
 
-} // namespace AegisNT::Tui
+} // 命名空间 AegisNT::Tui

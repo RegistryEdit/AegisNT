@@ -10,12 +10,12 @@
 
 namespace AegisNT::Tui {
 
-// The Win32 host can use different widths for ambiguous/combining glyphs.
-// Installed once before the reader starts; pure layout tests use wcwidth below.
+// Win32 宿主可能对宽度不确定的字形和组合字形采用不同宽度。
+// 读取器启动前安装一次；纯布局测试使用下方的 wcwidth。
 inline int (*TerminalNativeCellWidth)(char32_t) = nullptr;
 
-// Terminal cells, not UTF-8 bytes or UTF-16 units. Combining marks have no
-// advance; CJK/full-width characters and common emoji occupy two cells.
+// 使用终端显示单元，而非 UTF-8 字节或 UTF-16 代码单元。组合标记不增加
+// 宽度；中日韩/全角字符及常见表情符号占两个单元。
 inline int TerminalCellWidth(char32_t C) {
   if (C >= 0xa0 && TerminalNativeCellWidth) {
     const int Measured = TerminalNativeCellWidth(C);
@@ -70,7 +70,7 @@ inline std::string TerminalFit(const std::string &Text, int Width,
   auto Points = TerminalCodepoints(Text);
   for (char32_t &C : Points)
     if (C < 32 || (C >= 0x7f && C < 0xa0))
-      C = U' '; // Never let table data inject terminal control sequences.
+      C = U' '; // 绝不允许表格数据注入终端控制序列。
   const bool Truncate = TerminalWidth(Points) > Width;
   const std::u32string Ellipsis = TerminalCellWidth(U'\u2026') <= Width ? U"\u2026" : U".";
   const int Budget = Width - (Truncate ? TerminalWidth(Ellipsis) : 0);
@@ -91,8 +91,8 @@ inline std::string TerminalFit(const std::string &Text, int Width,
   return Right ? Padding + TerminalUtf8(Out) : TerminalUtf8(Out) + Padding;
 }
 
-// Pure line-editing state, shared by the Win32 reader and regression tests.
-// Only the shell passes command history; password/form fields never do.
+// 纯行编辑状态，由 Win32 读取器和回归测试共用。
+// 仅 shell 传入命令历史；密码/表单字段绝不传入。
 inline bool TerminalContinuation(char32_t C) {
   const auto Category = QChar::category(C);
   return Category == QChar::Mark_NonSpacing || Category == QChar::Mark_Enclosing || Category == QChar::Other_Format;
@@ -139,8 +139,8 @@ struct TerminalEditor {
     Text.erase(Begin, Cursor - Begin);
     Cursor = Begin;
   }
-  // Ctrl+W / Ctrl+Backspace: erase the previous word and report the cut so
-  // Ctrl+Y can yank it back.
+  // Ctrl+W / Ctrl+Backspace：删除前一个词并返回剪切内容，
+  // 供 Ctrl+Y 恢复。
   std::u32string EraseWord() {
     const size_t End = Cursor;
     while (Cursor && Text[Cursor - 1] == U' ')
@@ -151,22 +151,22 @@ struct TerminalEditor {
     Text.erase(Cursor, End - Cursor);
     return Killed;
   }
-  // Ctrl+Left: jump to the start of the current/previous word.
+  // Ctrl+Left：跳到当前词或前一个词的开头。
   void WordLeft() {
     while (Cursor && Text[Cursor - 1] == U' ')
       --Cursor;
     while (Cursor && Text[Cursor - 1] != U' ')
       --Cursor;
   }
-  // Ctrl+Right: jump to the start of the next word.
+  // Ctrl+Right：跳到下一个词的开头。
   void WordRight() {
     while (Cursor < Text.size() && Text[Cursor] != U' ')
       ++Cursor;
     while (Cursor < Text.size() && Text[Cursor] == U' ')
       ++Cursor;
   }
-  // Ctrl+Delete: erase the word in front of the cursor (including its
-  // trailing separator) and report it for yank.
+  // Ctrl+Delete：删除光标前方的词（包括其后的
+  // 分隔符），并返回剪切内容以供恢复。
   std::u32string DeleteWord() {
     const size_t Begin = Cursor;
     while (Cursor < Text.size() && Text[Cursor] != U' ')
@@ -178,15 +178,15 @@ struct TerminalEditor {
     Cursor = Begin;
     return Killed;
   }
-  // Ctrl+V / yank: insert a UTF-8 run honoring MaxLength.
+  // Ctrl+V / 恢复剪切内容：插入 UTF-8 片段，并遵守 MaxLength 限制。
   void InsertText(const std::string &Value) {
     for (const char32_t C : TerminalCodepoints(Value))
       Insert(C);
   }
 };
 
-// Longest common prefix over candidates (ASCII case-insensitive), used by Tab
-// so "use fi" extends to "use File" before candidates are listed.
+// 计算候选项的最长公共前缀（忽略 ASCII 大小写），供 Tab 使用，
+// 使 "use fi" 在列出候选项前先扩展为 "use File"。
 inline std::string TerminalCommonPrefix(const std::vector<std::string> &Texts) {
   if (Texts.empty())
     return {};
@@ -205,4 +205,4 @@ inline std::string TerminalCommonPrefix(const std::vector<std::string> &Texts) {
   return TerminalUtf8(Common);
 }
 
-} // namespace AegisNT::Tui
+} // 命名空间 AegisNT::Tui

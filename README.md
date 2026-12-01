@@ -6,7 +6,7 @@
 
 AegisNT 将进程、线程、内存、文件、注册表、窗口、网络和内核对象的检查与管理集中在一个桌面界面中。客户端使用 **C++20、Qt 6、QFluent 和 QWindowKit**，通过统一驱动 `Ring0Core.sys` 提供内核查询、保护规则与底层操作能力，并支持 DLL 功能模块扩展。
 
-项目还包含独立的 TCP 聊天服务端和 HTTP 账户服务端。**桌面端与驱动面向 Windows；这两个服务端提供 Windows / Linux 的 CMake 构建入口。**
+项目使用 `LicenseServer` 提供 HTTP 账户与更新服务和 TCP 聊天服务。**桌面端与驱动面向 Windows，服务端支持通过 CMake 在 Windows 和 Linux 上构建。**
 
 ## 功能
 
@@ -59,7 +59,7 @@ AegisNT 将进程、线程、内存、文件、注册表、窗口、网络和内
 - **模块管理与运行**：扫描 DLL 模块和驱动，加载 / 卸载、配置参数、执行模块、查看输出；模块类型包含 `Auxiliary`、`Exploit`、`Payload` 和 `Post`。
 - **Payload 工具**：提供负载生成与远程会话相关入口；本地模块项目包含 ARP、HTTP/2 与 Payload 示例。
 - **账户**：登录、注册、记住凭据、自动登录、修改密码及管理员用户类型管理。
-- **聊天**：连接独立 TCP 服务端，查看在线用户并发送公共 / 私聊消息。
+- **聊天**：连接 `LicenseServer` 的 TCP 聊天端口，查看在线用户并发送公共 / 私聊消息。
 - **控制台**：汇总应用与模块输出，执行命令并查看结果。
 - **个性化**：中英文切换、明暗主题、主题配色、Mica / Acrylic、壁纸、字体缩放、界面密度、透明度、托盘与全局唤起热键；设置页提供更新检查入口。
 
@@ -86,8 +86,7 @@ AegisNT 将进程、线程、内存、文件、注册表、窗口、网络和内
 | --- | --- | --- |
 | `AegisNT.exe` | 桌面客户端 | Qt、QFluent、QWindowKit、OpenSSL 等运行时依赖完整 |
 | `Ring0Core.sys` | 内核查询、控制、监控与磁盘保护 | 与客户端协议匹配，并满足当前系统的驱动加载条件 |
-| `LicenseServer` | 账户认证、用户管理与更新信息 | **进入主窗口前需要可访问的服务端** |
-| `Server` | TCP 聊天 | 仅聊天功能需要 |
+| `LicenseServer` | 账户认证、用户管理、更新与 TCP 聊天 | **进入主窗口前需要可访问的服务端** |
 | `MonitorHook.dll` | 目标进程监控 | 使用 Process 监控时需要 |
 | WinDivert | 网络捕获和 HTTP(S) 检查 | 对应 DLL 可加载，驱动已安装并运行 |
 | Npcap 及模块依赖 | 部分 ARP 等网络模块 | 按具体模块准备 |
@@ -105,8 +104,8 @@ AegisNT 将进程、线程、内存、文件、注册表、窗口、网络和内
 ## 首次运行
 
 1. 准备客户端及运行时依赖；默认 Release 程序目录为 `Bin/`。
-2. 启动 `LicenseServer`，或准备已有的可访问账户服务。默认监听 HTTP `8888` 端口。
-3. 检查 **程序目录下** 的 `Data/Config.json`，将 `LicenseServer.Address` 设置为实际服务地址；默认值为 `http://localhost:8888`。
+2. 启动合并服务端 `LicenseServer`，同时监听 HTTP `8888` 和聊天 TCP `1145` 端口。
+3. 客户端使用编译时指定的服务地址。自部署时，修改 [ServerEndpoints.cpp](Source/Core/Configuration/ServerEndpoints.cpp) 中的登录、更新和聊天地址，再重新构建客户端。
 4. 以管理员身份运行客户端，在登录对话框中登录，或点击 **Skip / 跳过** 进入访客模式。访客可使用本地工具，`Account` 与 `Chat` 需要登录；自动登录仍会重新认证。
 5. 使用内核功能时，将匹配版本的 `Ring0Core.sys` 放入配置的驱动目录，检查驱动加载状态。默认配置启用模块与驱动自动加载。
 6. 按需准备进程监控、网络捕获、HTTP(S) 或聊天组件。
@@ -155,6 +154,14 @@ show 2
 终端回归：`Tests\run_terminal_tests.cmd`；Release x64 编译后依次运行 `python -X utf8 Tests/terminal_smoke.py`、`python -X utf8 Tests/terminal_display_smoke.py`、`python -X utf8 Tests/terminal_modern_smoke.py`。覆盖真实目录与 Settings/ServiceManager/Network、独立输入与登录超时、分页、管道、补全、密码及中英文 40/80/120 列、无色和 ASCII 模式。最后一项把真实原生窗口截图和结果写入 `out/terminal-modern/`。测试使用 `out/terminal-regression/app/` 隔离配置和合成文件，不加载驱动或真实账号。
 
 无参数 GUI 启动回归：`python -X utf8 Tests/gui_startup_smoke.py`，在隔离配置下确认不带 `--console` 的程序创建窗口并持续运行至少 5 秒。
+
+启动响应回归：`Tests\run_startup_tests.cmd` 检查后台任务合并、事件循环响应和退出时序；`Tests\run_gui_startup_integration.cmd` 使用延迟初始化的测试插件，检查主窗口、模块页面和退出释放。启动模块扫描与首页磁盘、网卡采样在后台完成，页面只使用已发布的数据；隐藏页面暂停首页采样，局部布局变化只刷新相关控件的翻译。性能卡片先按当前语言生成文案再写入控件，相同文本不重复设置，避免中文界面刷新时短暂显示英文。
+
+线程表按 2ms / 12 行分批更新并复用未变化单元格；监控规则清单仅在规则页可见时按 1 秒刷新，事件流保留原有 150ms 节拍。对应回归为 `Tests\run_thread_table_tests.cmd`、`python Tests/monitor_rules_refresh_tests.py`。
+
+登录取消、控制台 `exit` / 登录菜单退出、父进程连接失败与正常退出共用清理流程：停止监控和子控制台，等待扫描、操作任务和页面后台线程，释放两套模块管理器的 DLL，再逆序卸载驱动服务。共享服务记录先回读状态，避免重复卸载；运行中的插件通过 `StopModule` 协作停止，未提供停止接口的插件需等待 `Run()` 返回。输出捕获在清理完成后关闭。
+
+`Tests\run_gui_startup_integration.cmd` 同时执行 `Tests/runtime_cleanup_smoke.py`，覆盖真实 GUI/TUI 退出入口、运行与排队模块取消、IPC 失败/超时和重复清理，使用合成 DLL 及内存驱动桩。`Tests\run_background_worker_tests.cmd` 验证后台线程等待、捕获资源释放和关闭后拒绝新任务。
 
 常见运行时目录如下；其中部分目录和文件按功能使用情况生成或部署：
 
@@ -215,41 +222,47 @@ msbuild AegisNT.slnx /m /p:Configuration=Release /p:Platform=x64
 msbuild AegisNT.vcxproj /m /p:Configuration=Release /p:Platform=x64 /p:OutDir=Bin\
 ```
 
-> 当前 `.gitignore` 忽略了 `Drivers/`、`ModulesProject/`、`Server/`、`LicenseServer/`、`Tests/` 等目录。本地工作区存在这些源码，不代表从 Git 获取的副本也包含它们；构建前请确认所需文件齐全。根目录的 `build_ui.cmd`、`build_driver_full.cmd` 也包含开发机专用路径，需要按本机环境调整。
+> 当前 `.gitignore` 忽略了 `Drivers/`、`ModulesProject/`、`LicenseServer/`、`Tests/` 等目录。本地工作区存在这些源码，不代表从 Git 获取的副本也包含它们；构建前请确认所需文件齐全。根目录的 `build_ui.cmd`、`build_driver_full.cmd` 也包含开发机专用路径，需要按本机环境调整。
 
-### 独立服务端
+主程序与驱动的 `Debug | x64` 构建入口：
 
-根目录的 [CMakeLists.txt](CMakeLists.txt) **只构建聊天服务端和账户服务端**，不构建 Qt 客户端或内核驱动。
+```powershell
+.\build_debug.cmd          # 构建主程序和驱动
+.\build_debug.cmd app      # 仅主程序
+.\build_debug.cmd driver   # 仅驱动（不签名、不加载）
+```
 
-要求 CMake 3.20+ 和 C++20 工具链。账户服务端还依赖 OpenSSL、SQLite3、`cpp-httplib` 和 `nlohmann/json`；应先安装并确保 CMake 能找到它们。
+首次构建会从本机 `D:\QFluentKit` 和 `D:\qwindowkit` 编译 Debug UI 库，安装到 `out/debug-deps/install/`。可用 `build_debug_dependencies.ps1` 的 `-QFluentSource`、`-QWindowKitSource`、`-QtRoot`、`-CMake`、`-Generator` 参数调整源码及工具链路径；已有 Debug 库可通过 MSBuild 属性 `AegisDebugDependenciesDir` 指定安装目录。Visual Studio 构建前先执行一次 `.\build_debug.cmd deps`。
+
+主程序输出为 `Bin/Debug/AegisNT.exe`，自动复制 Debug Qt 插件、QFluent、QWindowKit 和 OpenSSL 运行库；驱动输出为 `Bin/Debug/Drivers/Ring0Core.sys`，各自保留 PDB。构建日志位于 `out/debug-build-fix/`。脚本使用 64 位 MSBuild，以匹配 WDK 28000 的 INF 验证组件。驱动 Debug 保留 `/Od`、`DBG=1` 和编译警告，但与 Release 一样不将所有警告提升为错误。
+
+### 合并服务端
+
+根目录的 [CMakeLists.txt](CMakeLists.txt) **默认构建合并服务端 `LicenseServer`**，一个进程同时提供账户、更新与聊天服务，不构建 Qt 客户端或内核驱动。
+
+要求 CMake 3.20+ 和 C++20 工具链。服务端还依赖 OpenSSL、SQLite3、libcurl、`cpp-httplib` 和 `nlohmann/json`；应先安装并确保 CMake 能找到它们。CPR 在未安装时下载固定版本源码。
 
 ```sh
 cmake -S . -B build-server
-cmake --build build-server --config Release
+cmake --build build-server --config Release --target LicenseServer
 ```
 
-可通过选项只构建其中一个服务：
-
-```sh
-# 只构建账户服务端
-cmake -S . -B build-license -DAEGISNT_BUILD_CHAT_SERVER=OFF
-cmake --build build-license --config Release --target LicenseServer
-
-# 只构建聊天服务端
-cmake -S . -B build-chat -DAEGISNT_BUILD_LICENSE_SERVER=OFF
-cmake --build build-chat --config Release --target Server
-```
-
-| 服务 | 默认监听 | 客户端配置 |
+| 服务 | 默认监听 | 客户端地址来源 |
 | --- | --- | --- |
-| `LicenseServer` | `0.0.0.0:8888`，HTTP | `LicenseServer.Address` |
-| `Server` | `0.0.0.0:1145`，TCP | `Chat.ServerIP`、`Chat.ServerPort` |
+| `LicenseServer` | `0.0.0.0:8888`，HTTP | `ServerEndpoints::LicenseAddress()` |
+| `LicenseServer` 内的聊天服务 | `0.0.0.0:1145`，TCP | `ServerEndpoints::ChatHost()`、`ServerEndpoints::ChatPort()` |
 
 可执行文件位置取决于 CMake 生成器，多配置生成器通常使用 `Release/` 子目录。`LicenseServer` 将 `LicenseServer.db` 保存在工作目录中；更新信息使用 `UpdateConfig.json`，CMake 会将其复制到构建目录。
+
+Linux 发布包使用 `bash Tools/Linux/build.sh` 构建，输出 `out/linux-unified-release.tar.gz`。升级时先停止旧的两个服务，再运行合并版；保留原数据库与更新配置，客户端地址和端口无需改变。Ctrl+C / SIGTERM 同时关闭两个监听与聊天连接，任一端口不可用时启动失败。
+
+Debian 10 / glibc 2.28 等旧系统使用 `out/linux-unified-static-release.tar.gz` 全静态包，无需系统 glibc 或附带 `.so` 库。使用 Alpine/musl 执行 `sh Tools/Linux/build-static.sh` 可重建；依赖和启动说明见 `Tools/Linux/STATIC-RELEASE-README.md`。升级时只替换可执行文件，并保持原启动工作目录，避免读到新建的空数据库。
 
 ## 配置与扩展
 
 配置模板为 [Data/Config.json](Data/Config.json)，程序实际读写的是可执行文件旁的 `Data/Config.json`。初次构建只在目标配置不存在时复制模板，已有运行时配置不会被模板覆盖。
+
+旧配置中的 `LicenseServer.Address`、`Chat.ServerIP` 和 `Chat.ServerPort` 不再生效。
 
 | 配置节 | 主要内容 |
 | --- | --- |
@@ -257,8 +270,7 @@ cmake --build build-chat --config Release --target Server
 | `Theme` | 明暗主题、配色、壁纸、材质、字体与密度 |
 | `Drivers` | `Paths` 驱动目录、`AutoLoad` 自动加载 |
 | `Modules` | `Paths` 模块目录、`AutoLoad` 自动加载 |
-| `LicenseServer` | 账户服务地址 |
-| `Chat` | 聊天服务地址、端口与用户名 |
+| `Chat` | 聊天偏好（如自动重连） |
 | `Payload` / `PayloadShell` | 负载选项与会话连接配置 |
 
 模块与驱动的相对路径按程序目录解析。模块扫描读取每个配置目录的直接子文件；使用额外子目录时，需要将其加入 `Paths`。
@@ -278,7 +290,7 @@ cmake --build build-chat --config Release --target Server
 AegisNT.cpp                 主程序入口、页面装配与导航
 AegisNT.vcxproj             Qt 桌面工程
 AegisNT.slnx                桌面、驱动、服务端与模块解决方案
-CMakeLists.txt              独立服务端跨平台构建
+CMakeLists.txt              合并服务端跨平台构建
 Source/
 ├── AppContext.*            应用共享状态
 ├── Auth/                   认证与凭据处理
@@ -290,8 +302,7 @@ Platform/                   驱动通信、系统 API、注入与监控封装
 Drivers/Ring0Core/           统一驱动与通信协议
 Module/                     模块基类、参数及输出捕获
 ModulesProject/             独立模块项目
-Server/                     TCP 聊天服务端
-LicenseServer/              HTTP 账户服务端
+LicenseServer/              HTTP 账户、更新与 TCP 聊天服务端
 Data/                       默认配置、语言资源及检查证书相关文件
 Installer/                  Inno Setup 安装脚本
 Tests/                      专项测试与回归样例
@@ -305,7 +316,7 @@ Bin/                        桌面 Release 输出和运行时资源
 
 | 现象 | 检查项 |
 | --- | --- |
-| 登录失败，无法进入主窗口 | 账户服务是否启动，`LicenseServer.Address` 是否正确，端口是否可达，账户是否有效 |
+| 登录失败，无法进入主窗口 | 检查账户服务是否启动、编译时指定的服务地址与端口是否可达，以及账户是否有效 |
 | Qt MSBuild 找不到或出现 `QMAKE_CXX.COMPILER_MACROS` / `QMAKE_MSC_VER` 错误 | Qt MSBuild 路径、MSVC 环境、Qt Kit 与工具链是否匹配 |
 | 启动提示缺失 DLL 或 Qt 插件 | Qt、QFluent、QWindowKit、OpenSSL 和平台 / TLS 插件是否正确部署 |
 | 内核查询失败或显示 unavailable | 管理员权限、驱动服务状态、驱动加载条件、系统版本及客户端 / 驱动协议是否匹配 |
@@ -326,3 +337,22 @@ PatchGuard 相关实现包含早期 bugcheck 拦截、KPRCB 上下文与 DPC 处
 安装程序使用 `Installer/AegisNT.iss`，提供 VC++ Runtime、Npcap 和 HTTP 检查证书的可选安装。打包前需要调整 `SourceDir`、`DepDir`、依赖文件及证书信息。
 
 当前仓库未提供项目级 `LICENSE` 文件；项目使用许可需由维护者明确，第三方组件遵循各自许可证。
+
+
+### 静态 Release 构建
+
+运行 `build_static.cmd`（PowerShell 下使用 `.\build_static.cmd`）可生成无需 Qt、QFluent、QWindowKit、OpenSSL 和 MSVC 运行库 DLL 的静态桌面客户端，输出到 `Bin/Static/AegisNT.exe`。构建步骤、验证及可选组件部署见 [静态构建说明](STATIC_BUILD.md)。
+
+### DLL 形态（注入 explorer.exe）
+
+同一套源码还会在静态构建中额外产出 `Bin/Static/AegisNT.dll`：自包含静态构建的共享库形态主程序，供外部注入器注入 explorer.exe（或任意 x64 宿主进程）运行，启动路径与 EXE 完全一致（登录 → 主窗口 → 事件循环）。
+
+- **基目录规则**：一切配置/资源以 DLL 自身所在目录为基目录（`<DLL目录>\Data\Config.json` 等），与注入器路径、宿主进程路径无关；EXE 形态下该规则退化为 exe 目录。
+- **启动时序**：`LoadLibrary` 加载后 DllMain 创建引导线程，等待 3 秒显式传参窗口；超时则读取可选的 `<DLL目录>\Data\StartupArgs.txt`（一行命令行，如 `--console --vmxon`）；仍无参数则启动默认 GUI。`--console` 在宿主内通过 `AllocConsole` 自建控制台。
+- **注入登录**：`--auth-user b64:<用户名>` + `--auth-pass b64:<密码>`（base64 值规避转义）→ 跳过登录对话框，直接向 LicenseServer 发起真实 `/Login`（Token/UserType/Title 正常签发，Account/Chat 页随之可用）；`--auth-guest`（或用户名留空）→ guest 受限模式（本地工具可用，Account/Chat 页禁用）；**登录失败或服务器不可达 → 自动降级 guest**，控制台页给出原因且不弹窗不退出。注入凭据不持久化（不写 DPAPI 密码/自动登录标记）；`AegisNT.exe` 独立运行仍保留原登录对话框，Account 页登出后进入 guest 模式。
+- **导出**：`AegisStartW(LPCWSTR)`（注入器第二阶段 `CreateRemoteThread` 传参，单指针签名）、`AegisMain(int, char*[])`（显式启动，幂等）、`AegisStop()`、`AegisIsRunning()`。`LoadLibraryW` 自动启动与显式调用有互斥保护，不会双开；与独立 EXE 共享同一单实例通道（已运行实例被唤起，后来者静默退出）。
+- **崩溃兜底**：应用线程顶层 SEH 捕获后写 `<DLL目录>\Data\CrashDumps\*.dmp` + `crash.log` 并安静结束线程，宿主进程存活。覆盖应用线程的 SEH/C++ 异常；Qt 内部线程崩溃与 CRT fail-fast 仍会连带宿主（物理上限）。
+- **权限差异**：explorer 为中完整性，驱动自动加载 / `--vmxon`（SCM 操作）会 ACCESS_DENIED，相关内核功能优雅降级并在控制台页记录错误；需要 SeDebugPrivilege 的操作对系统/受保护进程受限。
+- **注入器约定**：`LoadLibraryW(绝对路径)` 与反射式注入均可（静态构建无外部 Qt DLL 依赖）；推荐流程为 `LoadLibraryW` → 解析目标内 `AegisStartW` 导出 → 写入参数字符串 → `CreateRemoteThread(AegisStartW)`。
+
+`verify_static.ps1` 会校验 DLL 的导入表仅含系统 DLL 且导出齐全。

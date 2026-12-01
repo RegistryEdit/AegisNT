@@ -38,4 +38,4 @@ void RefreshablePageBase::StopRefresh() {
     m_refreshing = false;
 }
 
-} // namespace AegisNT
+} // 命名空间 AegisNT

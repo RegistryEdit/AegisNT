@@ -138,7 +138,7 @@ QWidget *CreateCallbackPage() {
   const auto Populate = [Search, TypeFilter, Table, State,
                          DescribeCallbackType] {
     const QString Query = Search->text().trimmed();
-    const QString TypeFilterText = TypeFilter->currentText();
+    const QString TypeFilterText = CanonicalComboText(TypeFilter);
     Table->clearContents();
     Table->setRowCount(0);
     for (const CALLBACK_ENTRY &Entry : State->Rows) {
@@ -191,7 +191,7 @@ QWidget *CreateCallbackPage() {
     RefreshIndicator->start();
     Status->setText("Enumerating callbacks...");
     QPointer<QWidget> SafePage(Page);
-    std::thread([SafePage, Status, Refresh, RefreshIndicator, State, Populate,
+    AegisNT::StartBackgroundWork([SafePage, Status, Refresh, RefreshIndicator, State, Populate,
                  DescribeCallbackType, ShowResult] {
       std::vector<CALLBACK_ENTRY> Rows;
       const auto Modules = AegisNT::KernelResearch::QueryAll(IOCTL_ENUM_KERNEL_MODULES);
@@ -267,7 +267,7 @@ QWidget *CreateCallbackPage() {
             Populate();
           },
           Qt::QueuedConnection);
-    }).detach();
+    });
   };
   QObject::connect(TypeFilter, &ComboBox::currentTextChanged, Page,
                    [Populate](const QString &) { Populate(); });
@@ -322,7 +322,7 @@ QWidget *CreateCallbackPage() {
                 return;
               }
               QPointer<QWidget> SafePage(Page);
-              std::thread([SafePage, State, Address, Type, Query,
+              AegisNT::StartBackgroundWork([SafePage, State, Address, Type, Query,
                            ShowCallbackResult] {
                 CALLBACK_REMOVE_INPUT Input = {};
                 Input.Type = Type;
@@ -342,7 +342,7 @@ QWidget *CreateCallbackPage() {
                       Query(false);
                     },
                     Qt::QueuedConnection);
-              }).detach();
+              });
             });
         ReleaseMenuAfterClose(Menu);
         Menu->exec(Table->viewport()->mapToGlobal(Position));

@@ -5,7 +5,7 @@
 #include <cctype>
 
 namespace AegisNT::Tui {
-// Common presentation; never changes the host palette or GUI.
+// 通用显示样式；绝不更改宿主调色板或 GUI。
 inline std::atomic_bool TerminalChinese{false};
 inline std::string UiText(const char *English, const char *Chinese) {
   return TerminalChinese.load() ? Chinese : English;
@@ -74,7 +74,7 @@ inline TuiInk FileNameInk(const std::string &Name, bool Directory, bool Hidden =
 inline std::string PaintFileName(const std::string &Name, bool Directory, bool Hidden = false) {
   return Paint(TerminalClean(Name), FileNameInk(Name, Directory, Hidden));
 }
-// No padding; middle ellipsis retains drive and final path component.
+// 不填充；中间省略号保留盘符和最后一级路径组件。
 inline std::string TerminalClip(const std::string &Text, int Width, bool Middle = false) {
   const auto Points = TerminalCodepoints(TerminalClean(Text));
   if (Width <= 0) return {};
@@ -101,7 +101,7 @@ inline std::string TerminalClip(const std::string &Text, int Width, bool Middle 
   }
   return TerminalUtf8(Head + Ellipsis + Tail);
 }
-// Horizontal rule in console cells; ASCII when the host cannot render VT.
+// 以控制台显示单元绘制水平线；宿主无法渲染 VT 时使用 ASCII。
 inline std::string TerminalRule(int Cells) {
   if (Cells <= 0) return {};
   const std::string Unit = ConsoleVtEnabled() ? "─" : "-";
@@ -110,7 +110,7 @@ inline std::string TerminalRule(int Cells) {
   for (int I = 0; I < Cells; ++I) Out += Unit;
   return Out;
 }
-// 80 columns: "  ▌ SESSION ─────…────" (ASCII hosts keep "-- SESSION").
+// 80 列："  ▌ SESSION ─────…────"（ASCII 宿主保留 "-- SESSION"）。
 inline std::string SectionHeading(const std::string &Title, int Columns = 0) {
   const int Width = (Columns > 0 ? Columns : TerminalColumns()) - 1;
   const std::string Text = TerminalClip(Title, std::max(1, Width - 6));
@@ -127,8 +127,8 @@ inline std::string NoticeText(const std::string &Text, TuiTone Tone) {
   const std::string Label = Tone == TuiTone::Error ? UiText("ERROR", "错误")
       : Tone == TuiTone::Warning ? UiText("WARN", "注意")
       : Tone == TuiTone::Success ? UiText("OK", "完成") : UiText("INFO", "提示");
-  // Classic msfconsole tags: [+]-success, [*]-info, [!]-warning, [-]-error;
-  // bracket ASCII renders on every host, color comes from Tone.
+  // 经典 msfconsole 标签：[+] 成功、[*] 信息、[!] 警告、[-] 错误；
+  // ASCII 方括号可在所有宿主上显示，颜色由 Tone 提供。
   const std::string Tag = Tone == TuiTone::Error ? "[-] "
       : Tone == TuiTone::Warning ? "[!] "
       : Tone == TuiTone::Success ? "[+] " : "[*] ";
@@ -136,7 +136,7 @@ inline std::string NoticeText(const std::string &Text, TuiTone Tone) {
   return "  " + Paint(Tag + Label, Tone) +
          Paint(Pad + (ConsoleVtEnabled() ? " │ " : " | "), TuiTone::Muted) + Text;
 }
-// Shared view selector: "  File  [Protected]  Monitor", clipped when too wide.
+// 共享视图选择器："  File  [Protected]  Monitor"，过宽时裁剪。
 inline std::string TabStrip(const std::vector<std::string> &Names, int Active,
                             int Columns = 0) {
   const int Width = (Columns > 0 ? Columns : TerminalColumns()) - 1;
@@ -156,8 +156,8 @@ inline std::string TabStrip(const std::vector<std::string> &Names, int Active,
   }
   return Out;
 }
-// Framed brand banner with an optional host/identity row; falls back to one
-// plain line on very narrow terminals.
+// 带边框的品牌横幅，可选主机/身份行；终端过窄时
+// 回退为一行纯文本。
 inline std::string RenderTerminalBanner(const std::string &Version,
                                         const std::string &Mode, int Columns,
                                         const std::string &Info = {}) {
@@ -185,7 +185,7 @@ inline std::string RenderTerminalBanner(const std::string &Version,
          Corner("│", "|") + "\n";
   if (!Info.empty()) {
     const auto Clipped = TerminalClip(Info, std::max(0, Inner - 3));
-    // Interior must match the brand row: 3 + info + pad + 1 == Inner + 2.
+    // 内部宽度必须与品牌行匹配：3 + info + pad + 1 == Inner + 2。
     const std::string InfoPad(static_cast<size_t>(
         std::max(0, Inner - 2 - TerminalWidth(Clipped))), ' ');
     Out += "  " + Corner("│", "|") + "   " + Paint(Clipped, TuiTone::Muted) +
@@ -214,7 +214,7 @@ inline std::string RenderTerminalPrompt(const TerminalPromptContext &Context,
   std::string Out = Paint("[" + Time + "] ", TuiTone::Muted) + Paint("AegisNT", TuiTone::Title);
   int Available = Width - TerminalWidth(Fixed) - TerminalWidth(Sep);
   if (Available > 0) {
-    // Reserve cells for the status dot so a tight fit never overflows.
+    // 为状态圆点预留显示单元，避免宽度紧凑时溢出。
     const int DotCells = Unicode ? 2 : 0;
     const auto Fitted = TerminalClip(Info, std::max(0, Available - DotCells));
     if (!Fitted.empty()) {
@@ -237,4 +237,4 @@ inline std::string RenderTerminalPrompt(const TerminalPromptContext &Context,
   if (TerminalWidth(Fixed) > Width) Out = Paint(TerminalClip(Fixed, Width), TuiTone::Title);
   return Out + "\n" + Paint(Unicode ? "╰─❯ " : "+- > ", TuiTone::Title);
 }
-} // namespace AegisNT::Tui
+} // 命名空间 AegisNT::Tui

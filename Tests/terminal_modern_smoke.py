@@ -1,7 +1,7 @@
-"""Native Win32 integration: snapshot paging, pipelines, hints and real captures.
+"""原生 Win32 集成测试：快照分页、管道、提示和真实捕获。
 
-Uses the isolated app and fixtures only. Screenshots are captured from the real
-console HWND, never rendered from a transcript. Run after build_ui.cmd.
+仅使用隔离应用和测试数据。截图来自真实控制台 HWND，
+绝不由文本记录渲染。请在 build_ui.cmd 之后运行。
 """
 import ctypes as C
 from ctypes import wintypes as W
@@ -56,7 +56,7 @@ def command(terminal, text):
 
 
 def capture_window(terminal, filename, hwnd=None):
-    """PrintWindow with a visible-console BitBlt fallback; restore visibility."""
+    """使用 PrintWindow，并回退到可见控制台的 BitBlt；随后恢复可见性。"""
     from PIL import Image, ImageStat
     U.SetProcessDPIAware()
     G = C.WinDLL("gdi32", use_last_error=True)
@@ -81,7 +81,7 @@ def capture_window(terminal, filename, hwnd=None):
     was_visible = U.IsWindowVisible(hwnd)
     dc = mem = bitmap = old = None
     try:
-        U.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE: no focus or global keystrokes.
+        U.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE：不获取焦点，也不发送全局按键。
         U.SetWindowPos(hwnd, W.HWND(0), 30, 30, 0, 0, 0x0011)
         time.sleep(.25)
         rect = W.RECT(); assert U.GetWindowRect(hwnd, C.byref(rect))
@@ -100,7 +100,7 @@ def capture_window(terminal, filename, hwnd=None):
             return Image.frombuffer("RGB", (width, height), buffer.raw, "raw", "BGRX", 0, 1)
 
         image = pixels()
-        # Avoid accepting an empty capture; examine the client area, not frame.
+        # 避免接受空截图；检查客户区，而非窗口边框。
         if not ok or max(ImageStat.Stat(image.crop((10, 40, width - 10, height - 10))).stddev) < 3:
             assert G.BitBlt(mem, 0, 0, width, height, dc, 0, 0, 0x00CC0020)
             image = pixels()
@@ -125,8 +125,8 @@ def yellow_cells(terminal):
 
 
 def run():
-    # The automation host exports NO_COLOR=1. Exercise color explicitly in
-    # test children; the final matrix separately verifies NO_COLOR behavior.
+    # 自动化宿主导出 NO_COLOR=1。在测试子进程中显式启用颜色；
+    # 最终测试矩阵会单独验证 NO_COLOR 行为。
     os.environ.pop("NO_COLOR", None)
     os.environ.pop("AEGISNT_NO_COLOR", None)
     prepare()
@@ -226,13 +226,13 @@ def run():
         for columns in (40, 80, 120):
             resize(t, columns)
             data = command(t, "show 3")
-            assert PROMPT.search(data), data  # exactly two physical prompt lines
+            assert PROMPT.search(data), data  # 恰好两行物理提示符行
             data = command(t, 'show | find "needle"')
             assert "_needle.txt" in "".join(data.split()), data
             assert "folder" in command(t, "help refresh")
             data = command(t, "help all")
             assert "Page actions" in data or columns == 40, data
-            # Short native output leaves space to inspect the prompt and input.
+            # 简短的原生输出为检查提示符和输入留出空间。
             data = command(t, 'show | find "entry_45"')
             if columns == 120:
                 data = command(t, "show 3")
@@ -253,7 +253,7 @@ def run():
                 t.key(0x4C, "\x0c", 8)
                 until(t, lambda s: PROMPT.search(s))
         results.append("40/80/120 native widths: two physical prompt lines, long paths/CJK/combining names, ASCII fallback, real HWND screenshots")
-        # A clean product capture, separate from the synchronization transcripts.
+        # 干净的产品截图，与用于同步的文本记录分开。
         resize(t, 120, 24)
         command(t, f'cd "{ROOT / "Source" / "Tui"}"')
         t.send("cls\r")

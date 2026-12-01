@@ -88,7 +88,7 @@ QWidget *CreateHookLabPage() {
   const auto RefreshTable = [Page, Table, Status, StateText, TargetText, Hex,
                              IoMutex] {
     QPointer<QWidget> SafePage(Page);
-    std::thread([SafePage, Table, Status, StateText, TargetText, Hex, IoMutex] {
+    AegisNT::StartBackgroundWork([SafePage, Table, Status, StateText, TargetText, Hex, IoMutex] {
       std::lock_guard<std::mutex> IoLock(*IoMutex);
       std::vector<HOOK_RECORD> Records;
       const bool Ok = QueryHooks(Records);
@@ -126,12 +126,12 @@ QWidget *CreateHookLabPage() {
         Status->setText(QString("%1 hook(s)").arg(Records.size()));
         SetTableRefreshEnabled(Table, true);
       }, Qt::QueuedConnection);
-    }).detach();
+    });
   };
 
   const auto RefreshCapabilities = [Page, Capabilities, IoMutex] {
     QPointer<QWidget> SafePage(Page);
-    std::thread([SafePage, Capabilities, IoMutex] {
+    AegisNT::StartBackgroundWork([SafePage, Capabilities, IoMutex] {
       std::lock_guard<std::mutex> IoLock(*IoMutex);
       HOOK_CAPABILITIES_OUTPUT Output{};
       Output.Size = sizeof(Output);
@@ -165,7 +165,7 @@ QWidget *CreateHookLabPage() {
                                   .arg(Output.ActiveHooks)
                                   .arg(Output.MaxHooks));
       }, Qt::QueuedConnection);
-    }).detach();
+    });
   };
 
   const auto OperateSelected = [Page, Table, Status, RefreshTable, IoMutex](
@@ -184,7 +184,7 @@ QWidget *CreateHookLabPage() {
     }
     Status->setText(Action + "...");
     QPointer<QWidget> SafePage(Page);
-    std::thread([SafePage, Status, RefreshTable, Operation, Ioctl, HookId,
+    AegisNT::StartBackgroundWork([SafePage, Status, RefreshTable, Operation, Ioctl, HookId,
                  Action, IoMutex] {
       std::lock_guard<std::mutex> IoLock(*IoMutex);
       HOOK_RECORD Result{};
@@ -210,7 +210,7 @@ QWidget *CreateHookLabPage() {
             RefreshTable();
           },
           Qt::QueuedConnection);
-    }).detach();
+    });
   };
 
   QObject::connect(Refresh, &QPushButton::clicked, Page, RefreshTable);
@@ -388,7 +388,7 @@ QWidget *CreateHookLabPage() {
     const ULONG Flags = ShadowSsdt->isChecked() ? HOOK_FLAG_SHADOW_SSDT : 0;
     Status->setText("Installing hook...");
     QPointer<QWidget> SafePage(Page);
-    std::thread([SafePage, Name, TargetKind, MajorFunction, Index, TargetValue,
+    AegisNT::StartBackgroundWork([SafePage, Name, TargetKind, MajorFunction, Index, TargetValue,
                  ProxyValue, Flags, Status, RefreshTable, IoMutex] {
       std::lock_guard<std::mutex> IoLock(*IoMutex);
       HOOK_REQUEST Request{};
@@ -417,13 +417,13 @@ QWidget *CreateHookLabPage() {
         Status->setText(QString("Hook %1 active.").arg(Result.HookId));
         RefreshTable();
       }, Qt::QueuedConnection);
-    }).detach();
+    });
   });
   QObject::connect(Restore, &QPushButton::clicked, Page,
                    [Page, Status, RefreshTable, IoMutex] {
     Status->setText("Restoring hooks...");
     QPointer<QWidget> SafePage(Page);
-    std::thread([SafePage, Status, RefreshTable, IoMutex] {
+    AegisNT::StartBackgroundWork([SafePage, Status, RefreshTable, IoMutex] {
       std::lock_guard<std::mutex> IoLock(*IoMutex);
       const bool Ok = SendIoctl(IOCTL_HOOK_RESTORE_ALL, nullptr, 0);
       const DWORD Error = G_LastAegisCoreError;
@@ -437,7 +437,7 @@ QWidget *CreateHookLabPage() {
               QString("[!] Hook: Restore failed (%1)\n").arg(Error));
         RefreshTable();
       }, Qt::QueuedConnection);
-    }).detach();
+    });
   });
 
   QObject::connect(Enable, &QPushButton::clicked, Page,

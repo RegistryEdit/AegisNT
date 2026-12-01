@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" ToolsVersion="18.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|x64">
@@ -16,6 +16,7 @@
     <WindowsTargetPlatformVersion Condition="'$(Configuration)|$(Platform)' == 'Debug|x64'">10.0</WindowsTargetPlatformVersion>
     <WindowsTargetPlatformVersion Condition="'$(Configuration)|$(Platform)' == 'Release|x64'">10.0</WindowsTargetPlatformVersion>
     <QtMsBuild Condition="'$(QtMsBuild)'=='' OR !Exists('$(QtMsBuild)\qt.targets')">$(MSBuildProjectDirectory)\QtMsBuild</QtMsBuild>
+    <AegisDebugDependenciesDir Condition="'$(AegisDebugDependenciesDir)'==''">$(MSBuildProjectDirectory)\out\debug-deps\install</AegisDebugDependenciesDir>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
   <PropertyGroup Condition="'$(Configuration)|$(Platform)' == 'Debug|x64'" Label="Configuration">
@@ -60,9 +61,17 @@
     <Import Project="D:\Qt\6.7.3\msvc2022_64\share\QWindowKit\msbuild\QWindowKit.props" />
   </ImportGroup>
   <PropertyGroup Label="UserMacros" />
+  <!-- Qt/MSBuild 将 QtIncludePath 放在编译器搜索路径的最前面，使
+       本地构建的头文件优先于 Qt 工具包中的 Release 版本。 -->
+  <ItemGroup Condition="'$(Configuration)|$(Platform)' == 'Debug|x64'">
+    <QtIncludePath Include="$(AegisDebugDependenciesDir)\include;$(AegisDebugDependenciesDir)\include\QFluent" />
+  </ItemGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)' == 'Debug|x64'">
-    <ExternalIncludePath>D:\OpenSSL-Win64\include;D:\Qt\6.7.3\msvc2022_64\include\QFluent;D:\Qt\6.7.3\msvc2022_64\include;$(ExternalIncludePath)</ExternalIncludePath>
-    <LibraryPath>D:\OpenSSL-Win64\lib;$(LibraryPath)</LibraryPath>
+    <ExternalIncludePath>D:\OpenSSL-Win64\include;D:\Qt\6.7.3\msvc2022_64\include;$(ExternalIncludePath)</ExternalIncludePath>
+    <LibraryPath>$(AegisDebugDependenciesDir)\lib;$(QtInstall)\lib;$(LibraryPath)</LibraryPath>
+    <OutDir>$(ProjectDir)Bin\Debug\</OutDir>
+    <IntDir>$(ProjectDir)AegisNT\Bin\Obj\Debug\</IntDir>
+    <TargetName>AegisNT</TargetName>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)' == 'Release|x64'">
     <ExternalIncludePath>D:\Qt\6.7.3\msvc2022_64\include;$(ExternalIncludePath)</ExternalIncludePath>
@@ -96,13 +105,16 @@
       <SDLCheck>true</SDLCheck>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
-      <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(AegisDebugDependenciesDir)\include\QFluent;$(AegisDebugDependenciesDir)\include;D:\OpenSSL-Win64\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalOptions>/bigobj %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalLibraryDirectories>%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalLibraryDirectories>D:\OpenSSL-Win64\lib\VC\x64\MDd;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>QFluentd.lib;QWKCored.lib;QWKWidgetsd.lib;dwmapi.lib;tdh.lib;iphlpapi.lib;ws2_32.lib;wintrust.lib;crypt32.lib;libssl.lib;libcrypto.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <UACExecutionLevel>RequireAdministrator</UACExecutionLevel>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)' == 'Release|x64'" Label="Configuration">
@@ -121,23 +133,58 @@
       <OptimizeReferences>true</OptimizeReferences>
     </Link>
   </ItemDefinitionGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <AdditionalIncludeDirectories>$(ProjectDir)External\ImGui;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions Condition="'$(AegisStartupIntegration)' == 'true'">IMGUI_ENABLE_TEST_ENGINE;AEGISNT_LOCAL_SERVICE_ENDPOINTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions Condition="'$(AegisStartupIntegration)' != 'true' And '$(AegisLocalServiceEndpoints)' == 'true'">AEGISNT_LOCAL_SERVICE_ENDPOINTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemDefinitionGroup>
   <ItemGroup>
-    <ClCompile Include="AegisNT.cpp" />
+    <ClCompile Include="AegisNT.cpp" Condition="'$(AegisStartupIntegration)' != 'true'" />
+    <ClCompile Include="Tests\GuiStartupIntegration.cpp" Condition="'$(AegisStartupIntegration)' == 'true'" />
+    <ClCompile Include="Source\Core\Runtime\RuntimePaths.cpp" />
     <ClCompile Include="Source\AppContext.cpp" />
     <ClCompile Include="Source\UI\Pages\PageRegistry.cpp" />
+    <ClCompile Include="Source\UI\Chat\ChatSession.cpp" />
+    <ClCompile Include="Source\UI\Chat\ChatWindow.cpp" />
+    <ClCompile Include="Source\UI\Common\Widgets\DynamicIsland.cpp" />
+    <ClCompile Include="Source\UI\Common\Widgets\NlWorkspace.cpp" />
+    <ClCompile Include="Source\UI\Common\Widgets\NlQtBridge.cpp" />
+    <ClCompile Include="External\ImGui\imgui.cpp" />
+    <ClCompile Include="External\ImGui\imgui_draw.cpp" />
+    <ClCompile Include="External\ImGui\imgui_tables.cpp" />
+    <ClCompile Include="External\ImGui\imgui_widgets.cpp" />
+    <ClCompile Include="External\ImGui\backends\imgui_impl_dx11.cpp" />
     <!-- Core 层 -->
     <ClCompile Include="Source\Core\Configuration\ConfigurationManager.cpp" />
+    <ClCompile Include="Source\Core\Configuration\ServerEndpoints.cpp" />
     <ClCompile Include="Source\Core\Module\ModuleService.cpp" />
     <ClCompile Include="Source\Core\Auth\AuthService.cpp" />
     <!-- Platform 层 -->
     <ClCompile Include="Platform\AegisCoreClient.cpp" />
     <!-- Services 层 -->
+    <ClCompile Include="Source\UI\Pages\KernelDiagnosticsPage.cpp" />
+    <ClCompile Include="Source\Services\KernelDiagnosticsService.cpp" />
+    <ClCompile Include="Source\Services\ThreadDiagnostics.cpp" />
     <ClCompile Include="Source\Services\DriverService.cpp" />
     <ClCompile Include="Source\Services\DriverServiceEnumImpl.cpp" />
-    <!-- Implementations required by the QtMoc headers below. -->
+    <ClCompile Include="Source\Services\OperationTasks.cpp" />
+    <ClCompile Include="Source\Services\SystemOperations.cpp" />
+    <ClCompile Include="Source\Services\MemoryScan.cpp" />
+    <ClCompile Include="Source\Services\MemoryRange.cpp" />
+    <ClCompile Include="Source\UI\Pages\MemoryRangeEditor.cpp" />
+    <ClCompile Include="External\Zydis\Zydis.c"><LanguageStandard_C>stdc17</LanguageStandard_C></ClCompile>
+    <ClCompile Include="Source\Services\SystemInspection.cpp" />
+    <ClCompile Include="Source\Services\SystemServices.cpp" />
+    <ClCompile Include="Source\Services\SystemRegistry.cpp" />
+    <ClCompile Include="Source\Services\FirewallOperations.cpp" />
+    <ClCompile Include="Source\Services\FileOperationService.cpp" />
+    <ClCompile Include="Source\UI\Common\RuntimeLanguage.cpp" />
+    <ClCompile Include="Source\UI\Common\Widgets\OperationModeDialog.cpp" />
+    <!-- 以下 QtMoc 头文件所需的实现。 -->
     <ClCompile Include="Source\UI\Common\Base\PageBase.cpp" />
     <ClCompile Include="Source\UI\Common\Widgets\RefreshControl.cpp" />
-    <ClCompile Include="Source\UI\Common\RuntimeLanguage.cpp" />
     <ClCompile Include="Source\UI\Common\Widgets\LiquidGlassRenderer.cpp" />
     <ClCompile Include="Source\UI\Common\Widgets\FluentFileDialog.cpp" />
   </ItemGroup>
@@ -151,6 +198,7 @@
     <ClInclude Include="Source\UI\Pages\KernelResearch.h" />
     <!-- Core 层 -->
     <ClInclude Include="Source\Core\Configuration\ConfigurationManager.h" />
+    <ClInclude Include="Source\Core\Configuration\ServerEndpoints.h" />
     <ClInclude Include="Source\Core\Module\ModuleService.h" />
     <ClInclude Include="Source\Core\Auth\AuthService.h" />
     <!-- Models 层 -->
@@ -162,8 +210,10 @@
     <ClInclude Include="Source\Services\DriverServiceEnumImpl.h" />
     <!-- UI 层 -->
     <ClInclude Include="Source\UI\Pages\ChatPage.h" />
+    <ClInclude Include="Source\UI\Chat\ChatSession.h" />
+    <ClInclude Include="Source\UI\Chat\ChatWindow.h" />
     <ClInclude Include="Source\UI\Pages\AccountPage.h" />
-    <ClInclude Include="Server\ChatProtocol.h" />
+    <ClInclude Include="Platform\ChatProtocol.h" />
     <ClInclude Include="Source\UI\Pages\PageFactory.h" />
     <ClInclude Include="Source\UI\Pages\PageRegistry.h" />
     <ClInclude Include="Source\UI\Pages\CallbackPage.h" />
@@ -188,6 +238,8 @@
     <ClInclude Include="Source\UI\Pages\SnapshotLabPage.h" />
     <ClInclude Include="Source\UI\Pages\TablePage.h" />
     <ClInclude Include="Source\UI\Pages\TaskManagerPage.h" />
+    <ClInclude Include="Platform\ProcessEfficiency.h" />
+    <ClInclude Include="Platform\CpuUsageSampler.h" />
     <ClInclude Include="Source\UI\Pages\WindowPage.h" />
     <ClInclude Include="Source\UI\Pages\KernelResearchPage.h" />
     <ClInclude Include="Source\UI\Pages\HotKeyFormat.h" />
@@ -203,6 +255,7 @@
     <None Include="Source\UI\Pages\DriverPage.cpp" />
     <None Include="Source\UI\Pages\ServicePage.cpp" />
     <None Include="Source\UI\Pages\SettingsPage.cpp" />
+    <None Include="Source\UI\Pages\VisualPage.cpp" />
     <None Include="Source\UI\Pages\MemoryPage.cpp" />
     <None Include="Source\UI\Pages\TablePage.cpp" />
     <None Include="Source\UI\Pages\CallbackPage.cpp" />
@@ -234,6 +287,7 @@
     <QtRcc Include="Data\translations.qrc" />
     <QtMoc Include="Source\UI\Common\Base\PageBase.h" />
     <QtMoc Include="Source\UI\Common\Widgets\RefreshControl.h" />
+    <QtMoc Include="Source\UI\Common\Widgets\DynamicIsland.h" />
     <QtMoc Include="Source\UI\Common\Widgets\DebouncedSearchEdit.h" />
   </ItemGroup>
   <ItemGroup>
@@ -251,8 +305,25 @@
   <ImportGroup Condition="Exists('$(QtMsBuild)\qt.targets')">
     <Import Project="$(QtMsBuild)\qt.targets" />
   </ImportGroup>
+  <ItemDefinitionGroup>
+    <Link>
+      <AdditionalDependencies>d3d11.lib;dxgi.lib;d2d1.lib;dwrite.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
+  <Target Name="CheckDebugUiDependencies" BeforeTargets="PrepareForBuild" Condition="'$(Configuration)|$(Platform)' == 'Debug|x64'">
+    <Error Condition="!Exists('$(AegisDebugDependenciesDir)\lib\QFluentd.lib') or !Exists('$(AegisDebugDependenciesDir)\lib\QWKCored.lib') or !Exists('$(AegisDebugDependenciesDir)\lib\QWKWidgetsd.lib')"
+           Text="Debug UI libraries are missing. Run build_debug.cmd deps, or set AegisDebugDependenciesDir to a Debug QFluent/QWindowKit installation." />
+  </Target>
+  <Target Name="DeployDebugRuntime" AfterTargets="Build" Condition="'$(Configuration)|$(Platform)' == 'Debug|x64'">
+    <ItemGroup>
+      <DebugOpenSslRuntime Include="D:\OpenSSL-Win64\bin\libssl-*-x64.dll;D:\OpenSSL-Win64\bin\libcrypto-*-x64.dll" />
+    </ItemGroup>
+    <Copy SourceFiles="$(AegisDebugDependenciesDir)\bin\QFluentd.dll;$(AegisDebugDependenciesDir)\bin\QWKCored.dll;$(AegisDebugDependenciesDir)\bin\QWKWidgetsd.dll" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(DebugOpenSslRuntime)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+    <Exec Command="&quot;$(QtInstall)\bin\windeployqt.exe&quot; --debug --no-translations --no-compiler-runtime --dir &quot;$(OutDir).&quot; &quot;$(TargetPath)&quot; &quot;$(AegisDebugDependenciesDir)\bin\QFluentd.dll&quot;" />
+  </Target>
   <Target Name="DeployQWindowKit" AfterTargets="Build" Condition="'$(Configuration)|$(Platform)' == 'Release|x64'">
     <Copy SourceFiles="D:\Qt\6.7.3\msvc2022_64\bin\QWKCore.dll;D:\Qt\6.7.3\msvc2022_64\bin\QWKWidgets.dll" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
   </Target>
@@ -269,7 +340,7 @@
     <Copy SourceFiles="$(IntDir)PreservedData\Config.json" DestinationFiles="$(OutDir)Data\Config.json" />
     <Delete Files="$(IntDir)PreservedData\Config.json" />
   </Target>
-  <Target Name="DeployQtTlsBackend" AfterTargets="Build">
+  <Target Name="DeployQtTlsBackend" AfterTargets="Build" Condition="'$(Configuration)|$(Platform)' == 'Release|x64'">
     <MakeDir Directories="$(OutDir)tls" Condition="!Exists('$(OutDir)tls')" />
     <Copy SourceFiles="D:\Qt\6.7.3\msvc2022_64\plugins\tls\qschannelbackend.dll"
           DestinationFiles="$(OutDir)tls\qschannelbackend.dll"

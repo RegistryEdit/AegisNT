@@ -1,4 +1,4 @@
-// NT API declarations
+﻿// NT API 声明
 typedef LONG NTSTATUS;
 #ifndef NT_SUCCESS
 #define NT_SUCCESS(Status) (((NTSTATUS)(Status)) >= 0)
@@ -21,6 +21,7 @@ typedef LONG NTSTATUS;
 #include <windows.h>
 #include <winternl.h>
 #include <winioctl.h>
+#include "DriverStageLog.h"
 
 #ifndef NT_SUCCESS
 #define NT_SUCCESS(Status) (((NTSTATUS)(Status)) >= 0)
@@ -231,7 +232,7 @@ typedef LONG NTSTATUS;
    Output �?PG_CONTROL_OUTPUT�?*/
 #define IOCTL_ENABLE_PPN                                                       \
   CTL_CODE(0x8000, 0x88D, METHOD_BUFFERED, FILE_ANY_ACCESS)
-/* PPN rollback: restore all IDT gates and target PTEs. */
+/* PPN 回滚：恢复所有 IDT 门和目标 PTE。 */
 #define IOCTL_DISABLE_PPN                                                      \
   CTL_CODE(0x8000, 0x896, METHOD_BUFFERED, FILE_ANY_ACCESS)
 /* 取消 PG 相关 APC：遍历所有内核线程的 KernelMode APC 队列，摘�?
@@ -405,43 +406,7 @@ typedef struct _HOOK_ENUM_OUTPUT {
   HOOK_RECORD Records[1];
 } HOOK_ENUM_OUTPUT, *PHOOK_ENUM_OUTPUT;
 
-// ===== Vt.h =====
-#define IOCTL_VT_QUERY_STATUS                                                  \
-  CTL_CODE(0x8000, 0x897, METHOD_BUFFERED, FILE_ANY_ACCESS)
-#define IOCTL_VT_SELFTEST                                                      \
-  CTL_CODE(0x8000, 0x898, METHOD_BUFFERED, FILE_ANY_ACCESS)
-#define IOCTL_VT_ENABLE                                                        \
-  CTL_CODE(0x8000, 0x899, METHOD_BUFFERED, FILE_ANY_ACCESS)
-#define IOCTL_VT_DISABLE                                                       \
-  CTL_CODE(0x8000, 0x89A, METHOD_BUFFERED, FILE_ANY_ACCESS)
-
-#define VT_PROTOCOL_VERSION 1u
-#define VT_MAX_CPUS 64
-#define VT_CPU_OFF 0u
-#define VT_CPU_ACTIVE 1u
-#define VT_CPU_FAILED 2u
-
-typedef struct _VT_STATUS_OUTPUT {
-  ULONG Size;
-  ULONG Version;
-  ULONG CpuCount;
-  ULONG ActiveCpuCount;
-  ULONG VmxSupported;
-  ULONG EptEnabled;
-  ULONG EptHookCount;
-  ULONG Reserved1;
-  ULONG64 EptPointer;
-  ULONG64 EptViolationCount;
-  ULONG64 EptFlipCount;
-  ULONG64 VmExitCount;
-  ULONG64 CpuidExitCount;
-  NTSTATUS LastStatus;
-  ULONG Reserved2;
-  ULONG CpuState[VT_MAX_CPUS];
-  NTSTATUS CpuStatus[VT_MAX_CPUS];
-} VT_STATUS_OUTPUT, *PVT_STATUS_OUTPUT;
-
-static_assert(sizeof(VT_STATUS_OUTPUT) == 592, "VT_STATUS_OUTPUT ABI mismatch");
+#include "VtStatusProtocol.h"
 
 #define ADVANCED_KIND_PTE 1u
 #define ADVANCED_KIND_VAD 2u
@@ -932,10 +897,10 @@ typedef struct _PG_CONTROL_OUTPUT {
   ULONG DpcCancelled; /* 实际摘除数（仅禁用后有效�?*/
   ULONG DpcStatus;    /* 0 = 成功；非 0 �?NTSTATUS 摘要 */
 
-  /* ---- 早期 bugcheck 拦截状态（ByePg 式主路径�?---
+  /* ---- 早期错误检查拦截状态（ByePg 式主路径�?---
      该路径反汇编 ntoskrnl!KeBugCheckEx 解析 PG 相关符号，劫�?
-     HalPrivateDispatchTable 建立早期 bugcheck 钩子，在 PG 校验失败触发
-     bugcheck 时恢复被打断的执行流从�?吃掉"蓝屏；不修改 PG 自身状态，
+     HalPrivateDispatchTable 建立早期错误检查钩子，在 PG 校验失败触发
+     错误检查时恢复被打断的执行流从�?吃掉"蓝屏；不修改 PG 自身状态，
      可与 KPRCB 上下文清零（辅路径）叠加�?*/
   BOOLEAN InterceptEnabled;      /* 拦截层是否已启用 */
   UCHAR _Pad2[3];
@@ -958,10 +923,10 @@ typedef struct _PG_CONTROL_OUTPUT {
   BOOLEAN AllCriticalResolved;
 
   /* ---- 拦截运行时计�?---- */
-  ULONG SuppressedCount;         /* 已成功吃掉的 bugcheck 次数 */
-  ULONG FreezeNotifies;          /* 收到�?processor freeze 通知次数 */
-  ULONG BugCheckNotifies;        /* 收到�?bugcheck 通知次数 */
-  ULONG LastBugCheckCode;        /* 最近一次处理的 bugcheck code */
+  ULONG SuppressedCount;         /* 已成功吃掉的错误检查次数 */
+  ULONG FreezeNotifies;          /* 收到�?处理器冻结通知次数 */
+  ULONG BugCheckNotifies;        /* 收到�?错误检查通知次数 */
+  ULONG LastBugCheckCode;        /* 最近一次处理的错误检查码 */
   ULONG _Pad3;
   ULONG_PTR LastBugCheckRip;     /* 最近一次被打断�?RIP */
 
@@ -1091,7 +1056,7 @@ typedef struct _DPC_CANCEL_OUTPUT {
   ULONG LowConfidenceCount;
 } DPC_CANCEL_OUTPUT, *PDPC_CANCEL_OUTPUT;
 
-/* 只读 PG routine 候选枚举：PPN 使用，不执行 DPC 摘除。 */
+/* 只读 PG 例程候选枚举：PPN 使用，不执行 DPC 摘除。 */
 #define DPC_PG_CANDIDATE_MAX_ENTRIES 64
 
 typedef struct _DPC_PG_CANDIDATE_ENTRY {
@@ -1150,7 +1115,7 @@ static_assert(sizeof(DPC_PG_CANDIDATE_OUTPUT) == 3624,
 #define APC_CANCEL_REASON_DEQUEUE_FAILED 0x20u     /* 判定为嫌疑但摘除失败 */
 #define APC_CANCEL_REASON_NORMAL_APC 0x40u         /* 普通内核 APC（清单条目，非嫌疑） */
 #define APC_CANCEL_REASON_TEST_APC 0x80u           /* 本驱动注入的标记 APC */
-#define APC_CANCEL_REASON_CAPTURED 0x100u          /* 来自投递捕获（hook）的记录 */
+#define APC_CANCEL_REASON_CAPTURED 0x100u          /* 来自投递捕获（钩子）的记录 */
 #define APC_CANCEL_REASON_BLOCKED 0x200u           /* 被阻断的 PG APC 投递 */
 
 typedef struct _APC_CANCEL_ENTRY {
@@ -1172,8 +1137,8 @@ static_assert(sizeof(APC_CANCEL_ENTRY) == 64, "APC_CANCEL_ENTRY ABI mismatch");
 typedef struct _APC_CANCEL_INPUT {
   ULONG DryRun;    /* 非 0：只枚举分类，不实际摘除 */
   ULONG MaxCancel; /* 最多摘除多少个；0 视为 APC_CANCEL_MAX_ENTRIES */
-  ULONG_PTR TargetApcObject; /* non-zero: target a single APC */
-  ULONG     TargetThreadId;  /* optional thread filter */
+  ULONG_PTR TargetApcObject; /* 非零：仅针对单个 APC */
+  ULONG     TargetThreadId;  /* 可选的线程筛选条件 */
   ULONG     _Pad1;
 } APC_CANCEL_INPUT, *PAPC_CANCEL_INPUT;
 static_assert(sizeof(APC_CANCEL_INPUT) == 24, "APC_CANCEL_INPUT ABI mismatch");
@@ -1352,12 +1317,12 @@ typedef struct _THREAD_APC_QUEUEABLE_INPUT {
 
 typedef struct _DPC_ENUM_ENTRY {
   ULONG Index;
-  ULONG Cpu; /* Owning timer table / queue CPU, not the execution target. */
+  ULONG Cpu; /* 所属定时器表/队列的 CPU，而非执行目标 CPU。 */
   ULONG_PTR DpcObject;
   ULONG_PTR Routine;
   ULONG_PTR Context;
-  ULONG_PTR DueTime; /* raw KTIMER.DueTime (not encoded); 0 when unavailable */
-  ULONG Encoded;     /* 1 = DpcObject decoded from KTIMER.Dpc */
+  ULONG_PTR DueTime; /* 原始 KTIMER.DueTime（未编码）；不可用时为 0 */
+  ULONG Encoded;     /* 1 = DpcObject 由 KTIMER.Dpc 解码得到 */
   ULONG Flags;
 } DPC_ENUM_ENTRY, *PDPC_ENUM_ENTRY;
 
@@ -1365,7 +1330,7 @@ static_assert(sizeof(DPC_ENUM_ENTRY) == 48, "DPC_ENUM_ENTRY ABI mismatch");
 
 typedef struct _DPC_ENUM_OUTPUT {
   ULONG Count;
-  ULONG TotalCount; /* Valid references observed before deduplication/sampling. */
+  ULONG TotalCount; /* 去重/采样前观察到的有效引用。 */
   ULONG CpuCount;
   DPC_ENUM_ENTRY Entries[DPC_MAX_ENTRIES];
 
@@ -1384,7 +1349,7 @@ typedef struct _DPC_ENUM_OUTPUT {
   ULONG TimerDecodeFailCount;
   ULONG PrcbResolveSource; /* 1=导出数组�?=经当�?CPU 校验的访问器引用 */
   ULONG KeyResolveSource;  /* 1=从已验证的编码指令提取，0=未取�?*/
-  union { ULONG SnapshotFlags; ULONG _PadKeys; }; /* Reserved slot; ABI unchanged. */
+  union { ULONG SnapshotFlags; ULONG _PadKeys; }; /* 保留槽位；ABI 不变。 */
   ULONG_PTR KiWaitNeverAddress;
   ULONG_PTR KiWaitAlwaysAddress;
   ULONG64 KiWaitNeverValue;
@@ -1671,8 +1636,8 @@ typedef struct _ADVANCED_OPERATION_OUTPUT {
   ULONG64 TransactionId, BeforeValue, AfterValue;
   WCHAR Detail[128];
 } ADVANCED_OPERATION_OUTPUT, *PADVANCED_OPERATION_OUTPUT;
-static_assert(sizeof(ADVANCED_OPERATION_INPUT) == 304, "Advanced V3 input ABI mismatch");
-static_assert(sizeof(ADVANCED_OPERATION_OUTPUT) == 296, "Advanced V3 output ABI mismatch");
+static_assert(sizeof(ADVANCED_OPERATION_INPUT) == 304, "Advanced operation input ABI mismatch");
+static_assert(sizeof(ADVANCED_OPERATION_OUTPUT) == 296, "Advanced operation output ABI mismatch");
 
 /* ---- 线程劫持 / 远端调用 ---- */
 typedef struct _THREAD_HIJACK_INPUT {
@@ -1701,12 +1666,12 @@ typedef struct _SHELLCODE_INJECT_OUTPUT {
 } SHELLCODE_INJECT_OUTPUT, *PSHELLCODE_INJECT_OUTPUT;
 
 static_assert(sizeof(INVENTORY_QUERY_INPUT) == 808,
-              "AegisCore V2 request ABI mismatch");
+              "Inventory request ABI mismatch");
 static_assert(sizeof(INVENTORY_LIST_HEADER) == 48,
-              "AegisCore V2 header ABI mismatch");
-static_assert(sizeof(INVENTORY_RECORD) == 1528, "AegisCore V2 record ABI mismatch");
+              "Inventory header ABI mismatch");
+static_assert(sizeof(INVENTORY_RECORD) == 1528, "Inventory record ABI mismatch");
 static_assert(sizeof(INVENTORY_CAPABILITIES_OUTPUT) == 80,
-              "AegisCore V2 capabilities ABI mismatch");
+              "Inventory capabilities ABI mismatch");
 
 #define WINDOW_OP_CLOSE 0
 #define WINDOW_OP_HIDE 1
@@ -1831,10 +1796,10 @@ typedef struct _FIREWALL_OPERATION_INPUT {
   ULONG Action;
   ULONG RemotePort;
   ULONG Protocol;
-  ULONG RemoteIpv4;      /* network byte order, 0 = any */
-  UCHAR RemoteIpv6[16];  /* all zero = any */
-  ULONG DirectionMask;   /* bit0 = outbound, bit1 = inbound, 0 = both */
-  ULONG FamilyMask;      /* bit0 = v4, bit1 = v6, 0 = both */
+  ULONG RemoteIpv4;      /* 网络字节序，0 = 任意 */
+  UCHAR RemoteIpv6[16];  /* 全零 = 任意 */
+  ULONG DirectionMask;   /* 位 0 = 出站，位 1 = 入站，0 = 双向 */
+  ULONG FamilyMask;      /* 位 0 = v4，位 1 = v6，0 = 两者 */
 } FIREWALL_OPERATION_INPUT, *PFIREWALL_OPERATION_INPUT;
 static_assert(sizeof(FIREWALL_OPERATION_INPUT) == 300,
               "Firewall operation input ABI mismatch");
@@ -1846,7 +1811,7 @@ typedef struct _FIREWALL_RULE_ENTRY {
   ULONG RemotePort;
   ULONG Direction;
   ULONG Enabled;
-  ULONG RemoteIpv4;      /* network byte order, 0 = not specified */
+  ULONG RemoteIpv4;      /* 网络字节序，0 = 未指定 */
   UCHAR RemoteIpv6[16];
   WCHAR RuleName[128];
 } FIREWALL_RULE_ENTRY;
@@ -1855,7 +1820,7 @@ typedef struct _FIREWALL_RULE_OUTPUT {
   ULONG Size;
   ULONG Count;
   ULONG TotalCount;
-  ULONG KernelStatus; /* raw NTSTATUS from the failing WFP call, 0 on success */
+  ULONG KernelStatus; /* 失败的 WFP 调用返回的原始 NTSTATUS，成功时为 0 */
   FIREWALL_RULE_ENTRY Entries[FIREWALL_RULE_MAX_ENTRIES];
 } FIREWALL_RULE_OUTPUT;
 
@@ -1948,7 +1913,7 @@ static_assert(sizeof(SUSPECT_MEMORY_OUTPUT) == 8208,
 
 typedef struct _MEMORY_PROTECT_INPUT {
   ULONG ProcessId;
-  ULONG NewProtect;      /* PAGE_* constant */
+  ULONG NewProtect;      /* PAGE_* 常量 */
   ULONG_PTR Address;
   ULONG64 Size;
 } MEMORY_PROTECT_INPUT, *PMEMORY_PROTECT_INPUT;
@@ -1964,9 +1929,9 @@ typedef struct _MEMORY_ALLOC_INPUT {
   ULONG ProcessId;
   ULONG Operation;        /* MEMREGION_OP_ALLOC / MEMREGION_OP_FREE */
   ULONG Protect;
-  ULONG AllocationType;   /* 0 = reserve|commit, 1 = reserve only */
-  ULONG_PTR Address;      /* free only */
-  ULONG64 Size;           /* alloc only */
+  ULONG AllocationType;   /* 0 = 保留并提交，1 = 仅保留 */
+  ULONG_PTR Address;      /* 仅用于释放 */
+  ULONG64 Size;           /* 仅用于分配 */
 } MEMORY_ALLOC_INPUT, *PMEMORY_ALLOC_INPUT;
 static_assert(sizeof(MEMORY_ALLOC_INPUT) == 32,
               "Memory alloc input ABI mismatch");
@@ -2173,7 +2138,7 @@ inline std::mutex G_DeviceMutex;
 
 inline BOOLEAN TryOpenDevice() {
   G_DeviceHandle =
-      CreateFileW(L"\\\\.\\AegisCore", GENERIC_READ | GENERIC_WRITE, 0, NULL,
+      CreateFileW(L"\\\\.\\AegisCore", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
                   OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
 
   return G_DeviceHandle != INVALID_HANDLE_VALUE;
@@ -2251,23 +2216,67 @@ inline BOOLEAN SendIoctlWithOutput(DWORD IoControlCode, PVOID InputBuffer,
                             DWORD InputSize, PVOID OutputBuffer,
                             DWORD OutputSize, PDWORD BytesReturned) {
   G_LastAegisCoreError = ERROR_SUCCESS;
+  const bool TraceVt = IoControlCode == IOCTL_VT_QUERY_STATUS ||
+      IoControlCode == IOCTL_VT_ENABLE || IoControlCode == IOCTL_VT_DISABLE ||
+      IoControlCode == IOCTL_VT_SELFTEST;
+  if (TraceVt && !AegisNTDriverTrace::Record("vt.wait-device-mutex", IoControlCode)) {
+    G_LastAegisCoreError = AegisNTDriverTrace::Error();
+    SetLastError(G_LastAegisCoreError);
+    return FALSE;
+  }
   std::lock_guard<std::mutex> Lock(G_DeviceMutex);
+  if (TraceVt && !AegisNTDriverTrace::Record("vt.device-open.begin", IoControlCode)) {
+    G_LastAegisCoreError = AegisNTDriverTrace::Error();
+    SetLastError(G_LastAegisCoreError);
+    return FALSE;
+  }
   if (!OpenDeviceSilent()) {
     G_LastAegisCoreError = GetLastError();
+    if (TraceVt)
+      AegisNTDriverTrace::Record("vt.device-open.return", IoControlCode,
+                                FALSE, G_LastAegisCoreError);
     return FALSE;
+  }
+  if (TraceVt) {
+    AegisNTDriverTrace::Record("vt.device-open.return", IoControlCode);
+    if (BytesReturned)
+      *BytesReturned = 0;
+    // 缺少调用前记录会使冻结定位失效：若该 VT 请求的持久检查点未能提交，
+    // 则不下发该请求。
+    if (!AegisNTDriverTrace::Record("vt.ioctl.begin", IoControlCode)) {
+      G_LastAegisCoreError = AegisNTDriverTrace::Error();
+      CloseDevice();
+      SetLastError(G_LastAegisCoreError);
+      return FALSE;
+    }
   }
 
   BOOL Result =
       DeviceIoControl(G_DeviceHandle, IoControlCode, InputBuffer, InputSize,
                       OutputBuffer, OutputSize, BytesReturned, NULL);
 
+  const DWORD IoctlError = Result ? ERROR_SUCCESS : GetLastError();
+  if (TraceVt)
+    AegisNTDriverTrace::Record("vt.ioctl.return", IoControlCode, Result,
+                              IoctlError, BytesReturned ? *BytesReturned : 0);
+
   if (!Result) {
-    G_LastAegisCoreError = GetLastError();
+    G_LastAegisCoreError = IoctlError;
+    if (TraceVt)
+      AegisNTDriverTrace::Record("vt.device-close.begin", IoControlCode, FALSE,
+                                IoctlError);
     CloseDevice();
+    if (TraceVt)
+      AegisNTDriverTrace::Record("vt.device-close.return", IoControlCode, FALSE,
+                                IoctlError);
     return FALSE;
   }
 
+  if (TraceVt)
+    AegisNTDriverTrace::Record("vt.device-close.begin", IoControlCode);
   CloseDevice();
+  if (TraceVt)
+    AegisNTDriverTrace::Record("vt.device-close.return", IoControlCode);
   return TRUE;
 }
 
@@ -3782,8 +3791,12 @@ inline bool OperateHook(HOOK_REQUEST Request, HOOK_RECORD *Result = nullptr) {
 // ---- VT-x / EPT 状态 ----
 inline BOOLEAN QueryVtStatus(VT_STATUS_OUTPUT *Out) {
   DWORD N = 0;
-  return SendIoctlWithOutput(IOCTL_VT_QUERY_STATUS, nullptr, 0, Out,
-                             sizeof(*Out), &N);
+  AegisNTDriverTrace::Record("vt.query.wrapper.begin", IOCTL_VT_QUERY_STATUS);
+  const BOOLEAN Result = SendIoctlWithOutput(IOCTL_VT_QUERY_STATUS, nullptr, 0,
+                                           Out, sizeof(*Out), &N);
+  AegisNTDriverTrace::Record("vt.query.wrapper.return", IOCTL_VT_QUERY_STATUS,
+                            Result, G_LastAegisCoreError, N);
+  return Result;
 }
 
 inline BOOLEAN RunVtSelfTest(VT_STATUS_OUTPUT *Out) {
@@ -3794,7 +3807,12 @@ inline BOOLEAN RunVtSelfTest(VT_STATUS_OUTPUT *Out) {
 
 inline BOOLEAN EnableVt(VT_STATUS_OUTPUT *Out) {
   DWORD N = 0;
-  return SendIoctlWithOutput(IOCTL_VT_ENABLE, nullptr, 0, Out, sizeof(*Out), &N);
+  AegisNTDriverTrace::Record("vmxon.wrapper.begin", IOCTL_VT_ENABLE);
+  const BOOLEAN Result = SendIoctlWithOutput(
+      IOCTL_VT_ENABLE, nullptr, 0, Out, sizeof(*Out), &N);
+  AegisNTDriverTrace::Record("vmxon.wrapper.return", IOCTL_VT_ENABLE,
+                            Result, G_LastAegisCoreError, N);
+  return Result;
 }
 
 inline BOOLEAN DisableVt(VT_STATUS_OUTPUT *Out) {
@@ -4707,7 +4725,7 @@ FORCEINLINE BOOL LogoffSession(ULONG SessionId) {
   return SessionKernelOp(SessionId, 1, NULL, 0, NULL);
 }
 
-/* ---- Mitigation ---- */
+/* ---- 缓解措施 ---- */
 inline BOOL QueryMitigationKernel(ULONG Pid, PVOID OutBuf, ULONG OutSize,
                            PULONG Returned) {
   G_LastAegisCoreError = ERROR_SUCCESS;

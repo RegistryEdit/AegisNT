@@ -23,4 +23,4 @@ void RefreshControl::SetRefreshing(bool refreshing) {
     m_refreshButton->setText(refreshing ? tr("Refreshing...") : tr("Refresh"));
 }
 
-} // namespace AegisNT
+} // 命名空间 AegisNT

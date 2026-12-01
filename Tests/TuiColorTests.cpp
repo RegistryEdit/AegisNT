@@ -6,8 +6,8 @@
 #include <cwchar>
 #include <stdexcept>
 #include "../Source/Tui/TuiConsole.cpp"
-// Console implementation depends on these general string utilities, not page
-// models or application/account state. The color writer itself is production.
+// 控制台实现依赖这些通用字符串工具，而非页面
+// 模型或应用/账户状态。颜色写入器本身使用实际实现。
 namespace AegisNT::Tui {
 std::string LowerAscii(std::string S) {
   for (char &C : S) C = static_cast<char>(std::tolower(static_cast<unsigned char>(C)));
@@ -68,8 +68,8 @@ int main() {
     Check(StripTerminalStyles("safe\x1b[38;2;")=="safe", "incomplete escape discarded");
     Check(StripTerminalStyles("a\x1b[\x1b[31mb")=="ab", "nested malformed escape makes progress");
 
-    // Automation may inherit a headless console association with no HWND.
-    // Detach this test process only before allocating its private console.
+    // 自动化可能继承没有 HWND 的无界面控制台关联。
+    // 仅将此测试进程分离，然后再分配其独立控制台。
     FreeConsole(); Allocated = AllocConsole()!=FALSE; Check(Allocated,"allocate test console");
     if (Allocated) ShowWindow(GetConsoleWindow(), SW_HIDE);
     Buffer = CreateConsoleScreenBuffer(GENERIC_READ|GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,

@@ -81,8 +81,8 @@ inline bool ParseProcessSessions(const void *Data, size_t Size,
         !Input.ReadString(64, Name)) return false;
     const auto Terminator = Name.indexOf(QChar(0));
     if (Terminator >= 0) Name.truncate(Terminator);
-    // A process snapshot cannot supply a WTS connection state. Older drivers
-    // guessed it from the session ID; do not present that guess as live state.
+    // 进程快照无法提供 WTS 连接状态。旧版驱动
+    // 根据会话 ID 猜测状态；不要将该猜测显示为实时状态。
     Parsed.emplace_back(Id, (std::numeric_limits<ULONG>::max)(), Processes,
                         std::move(Name));
   }
@@ -94,4 +94,4 @@ inline void DeduplicateSyncObjects(SyncEntries &Entries) {
   std::sort(Entries.begin(), Entries.end());
   Entries.erase(std::unique(Entries.begin(), Entries.end()), Entries.end());
 }
-} // namespace KernelInspectorData
+} // 命名空间 KernelInspectorData

@@ -76,4 +76,4 @@ inline std::ostream &PrintWarn(std::ostream &Os = std::cout) {
   Os << BoldYellow() << "[!] " << ColorNone();
   return Os;
 }
-} // namespace Color
+} // 命名空间 Color

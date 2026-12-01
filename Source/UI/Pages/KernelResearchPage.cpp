@@ -151,7 +151,7 @@ QWidget *CreateKernelResearchPage() {
     Refresh->setEnabled(false);
     const QJsonObject Baseline = State->Baseline;
     QPointer<QWidget> Guard(Page);
-    std::thread([=]() mutable {
+    AegisNT::StartBackgroundWork([=]() mutable {
       RefreshResult Result;
       Result.Modules = QueryAll(IOCTL_ENUM_KERNEL_MODULES);
       auto &SymbolSvc = SymbolService::Instance();
@@ -455,7 +455,7 @@ QWidget *CreateKernelResearchPage() {
         Refresh->setEnabled(true);
         State->Refreshing.store(false);
       }, Qt::QueuedConnection);
-    }).detach();
+    });
   };
 
   QObject::connect(Refresh, &QPushButton::clicked, Page, RefreshAll);
@@ -514,7 +514,7 @@ QWidget *CreateKernelResearchPage() {
     const std::wstring ModuleW = ScanModuleEdit->text().trimmed().toStdWString();
     const std::wstring PatternW = Pattern.toStdWString();
     QPointer<QWidget> Guard(Page);
-    std::thread([=]() mutable {
+    AegisNT::StartBackgroundWork([=]() mutable {
       KERNEL_PATTERN_SCAN_OUTPUT Output{};
       const bool Ok = KernelPatternScan(
           ModuleW.empty() ? nullptr : ModuleW.c_str(), PatternW.c_str(),
@@ -554,7 +554,7 @@ QWidget *CreateKernelResearchPage() {
                           .arg(Hex(Output.Hits[I].ModuleBase))));
             }
           });
-    }).detach();
+    });
   });
   QTimer::singleShot(0, Refresh, &QPushButton::click);
   return Page;

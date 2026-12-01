@@ -52,7 +52,7 @@ QString MemoryProtectionName(DWORD Protection) {
  * DriverServiceSimple - IDriverService 的简化实现
  *
  * 已接通的操作统一经 AegisCoreClient 传输并保留驱动错误。
- * Native management operations preserve Windows access checks.
+ * 原生管理操作保留 Windows 访问检查。
  */
 class DriverServiceSimple : public IDriverService {
     AegisCoreClient Client;
@@ -97,10 +97,10 @@ class DriverServiceSimple : public IDriverService {
             const size_t Required = HeaderBytes + static_cast<size_t>(Count) * EntryBytes;
             if (Required > Buffer.size()) { Buffer.resize(Required); continue; }
             if (Required > Bytes) {
-                // Some count + flexible-array IOCTLs return just the ULONG count
-                // for an empty result. Let each protocol parser validate that
-                // short form (notably, driver lists still require their NTSTATUS
-                // header even when Count is zero).
+                // 部分采用计数加柔性数组格式的 IOCTL，在结果为空时
+                // 仅返回 ULONG 计数。由各协议解析器验证这种
+                // 短格式（尤其是驱动列表，即使 Count 为零，仍要求包含
+                // NTSTATUS 头部）。
                 if (Count == 0) {
                     auto Empty = ParseRaw(Buffer.data(), Bytes);
                     if (Empty.IsError())
@@ -299,9 +299,9 @@ public:
     }
 
     Result<QVector<WindowInfo>> EnumWindows() override {
-        // Use the kernel snapshot when win32k offsets are resolved. The
-        // user-mode fallback preserves enumeration on systems that cannot
-        // service this optional IOCTL.
+        // 已解析 win32k 偏移时使用内核快照。对于无法处理
+        // 此可选 IOCTL 的系统，通过用户态回退方式
+        // 保持枚举功能可用。
         constexpr size_t MaxDriverWindows = 8192;
         constexpr size_t PerWindowBytes = sizeof(KERNEL_WINDOW_ENUM_ENTRY) + 512;
         constexpr size_t DriverBufferSize = sizeof(ULONG) + MaxDriverWindows * PerWindowBytes;
@@ -669,4 +669,4 @@ std::unique_ptr<IDriverService> CreateDriverService() {
     return std::make_unique<DriverServiceSimple>();
 }
 
-} // namespace AegisNT
+} // 命名空间 AegisNT

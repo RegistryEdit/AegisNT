@@ -573,7 +573,7 @@ inline const char *ProtoToString(uint8_t Protocol) {
   }
 }
 
-} // namespace NetMon_Detail
+} // 命名空间 NetMon_Detail
 
 namespace {
 
@@ -622,7 +622,7 @@ inline bool &GetWinDivertApiReserved() {
   return Reserved;
 }
 
-} // namespace
+} // 命名空间
 
 inline bool NetMon_LoadWinDivertDllFromDirectory(const wchar_t *Directory) {
   if (!Directory || !*Directory || GetWinDivertApiReserved()) {

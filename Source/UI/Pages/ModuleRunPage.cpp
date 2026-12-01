@@ -57,13 +57,25 @@ QWidget *CreateModuleRunPage() {
   auto *OutputToolbar = new QHBoxLayout;
   ConfigureToolbarLayout(OutputToolbar);
   auto *OutputButton = MakeButton("Module Output");
+  auto *ManifestButton = MakeButton("Manifest / dependencies...");
   OutputButton->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
   OutputToolbar->addWidget(OutputButton);
+  OutputToolbar->addWidget(ManifestButton);
   OutputToolbar->addStretch();
   Layout->addWidget(Options, 1);
   Layout->addLayout(OutputToolbar);
   QObject::connect(OutputButton, &QPushButton::clicked, Page,
                    [Page] { ShowModuleOutputDialog(Page, "Module Output"); });
+  QObject::connect(ManifestButton, &QPushButton::clicked, Page, [Page, Modules] {
+    const auto Path = Modules->currentData().toString(); if (Path.isEmpty()) return;
+    auto Task = AegisNT::SubmitOperation("Module manifest", [Path](AegisNT::OperationTask &Task) {
+      QJsonObject Manifest; QString Error;
+      AegisNT::OperationItemResult R; R.Target = Path; R.Method = "module.manifest";
+      R.Succeeded = AegisNT::ValidateModuleManifest(Path, Manifest, Error);
+      R.State = R.Succeeded ? "Validated" : "Invalid"; R.Detail = Error; R.Data = Manifest;
+      Task.AddResult(R);
+    }); ObserveOperation(Page, Task, true);
+  });
 
   const auto PopulateOptions =
       [Modules, Options, Information, Check, Execute, Stop] {
@@ -125,7 +137,8 @@ QWidget *CreateModuleRunPage() {
           Editor->addItem(QString::fromStdString(Choice));
         Editor->setCurrentText(InitialValue);
         QObject::connect(Editor, &ComboBox::currentTextChanged, Editor,
-                         [Path, Name](const QString &Value) {
+                         [Path, Name, Editor](const QString &) {
+                           const QString Value = CanonicalComboText(Editor);
                            if (ModuleEntry *Module = FindDllModule(Path);
                                Module && Module->ModuleInstance)
                              static_cast<ModuleBase *>(Module->ModuleInstance)
@@ -139,7 +152,8 @@ QWidget *CreateModuleRunPage() {
             InitialValue.compare("false", Qt::CaseInsensitive) == 0 ? "false"
                                                                     : "true");
         QObject::connect(Editor, &ComboBox::currentTextChanged, Editor,
-                         [Path, Name](const QString &Value) {
+                         [Path, Name, Editor](const QString &) {
+                           const QString Value = CanonicalComboText(Editor);
                            if (ModuleEntry *Module = FindDllModule(Path);
                                Module && Module->ModuleInstance)
                              static_cast<ModuleBase *>(Module->ModuleInstance)
@@ -164,14 +178,14 @@ QWidget *CreateModuleRunPage() {
       ++Row;
     }
     Execute->setEnabled(!ModuleRunning.load());
-    Stop->setEnabled(ModuleRunning.load() && RunningModulePath == Path);
+    Stop->setEnabled(ModuleRunning.load() && RunningModulePath == Path && Entry->SupportsCancel);
   };
 
   const auto PopulateModules = [Categories, Modules, PopulateOptions] {
     Modules->blockSignals(true);
     Modules->clear();
     Modules->addItem("Select module", QString());
-    const QString Category = Categories->currentText();
+    const QString Category = CanonicalComboText(Categories);
     for (ModuleEntry *Module : ModulesByCategory(Category)) {
       const QString Path = QString::fromStdString(Module->Path);
       Modules->addItem(
@@ -194,9 +208,12 @@ QWidget *CreateModuleRunPage() {
               "Wait for the running module to finish before refreshing.");
           return;
         }
-        ScanRuntimeModules();
-        PopulateModules();
-        ShowSuccessNotice(Page, "ModuleRun", "Module list refreshed.");
+        Page->setEnabled(false);
+        RequestRuntimeModuleScan(Page, [Page, PopulateModules] {
+          Page->setEnabled(true);
+          PopulateModules();
+          ShowSuccessNotice(Page, "ModuleRun", "Module list refreshed.");
+        }, true);
       });
   QObject::connect(Check, &QPushButton::clicked, Page, [Modules, Page] {
     ModuleEntry *Entry = FindDllModule(Modules->currentData().toString());
@@ -293,14 +310,13 @@ QWidget *CreateModuleRunPage() {
       AppendModuleOutput("[!] No running module.\n");
       return;
     }
-    const auto StopModule = reinterpret_cast<void (*)()>(
-        GetProcAddress(Entry->Handle, "StopModule"));
-    if (!StopModule) {
-      AppendModuleOutput(
-          "[!] StopModule export not found; cannot signal module.\n");
-      return;
+    bool Signalled = false;
+    for (const auto &Task : AegisNT::OperationTasks()) {
+      const auto S = Task->Snapshot();
+      if (S.State == "Running" && S.CanCancel && S.Request.value("operation") == "module.run" &&
+          S.Request.value("path").toString() == QString::fromStdString(Entry->Path)) { Task->Cancel(); Signalled = true; break; }
     }
-    StopModule();
+    if (!Signalled) { AppendModuleOutput("[!] Running module has no available cancellation handler.\n"); return; }
     AppendModuleOutput("[*] Stop requested.\n");
     ShowSuccessNotice(qobject_cast<QWidget *>(Modules->window()), "ModuleRun",
                       "Stop request sent.");
@@ -316,9 +332,15 @@ QWidget *CreateModuleRunPage() {
         Check->setEnabled(!Path.isEmpty() && !ModuleRunning.load());
         Execute->setEnabled(!Path.isEmpty() && !ModuleRunning.load());
         Stop->setEnabled(!Path.isEmpty() && ModuleRunning.load() &&
-                         RunningModulePath == Path);
+                         RunningModulePath == Path && FindDllModule(Path) && FindDllModule(Path)->SupportsCancel);
+        Stop->setToolTip(FindDllModule(Path) && FindDllModule(Path)->SupportsCancel
+            ? "Module exports cooperative StopModule" : "This module does not support cooperative cancellation");
       });
   StateTimer->start(150);
-  PopulateModules();
+  Page->setEnabled(false);
+  RequestRuntimeModuleScan(Page, [Page, PopulateModules] {
+    Page->setEnabled(true);
+    PopulateModules();
+  });
   return Page;
 }

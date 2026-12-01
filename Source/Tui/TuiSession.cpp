@@ -119,12 +119,12 @@ bool RegisterFlow() {
   return true;
 }
 
-} // namespace
+} // 命名空间
 
 bool RunConsoleLoginGate(bool AllowAutoLogin) {
-  // Never put a network request in front of the first usable input prompt.
-  // Saved automatic credentials are offered explicitly; guest remains instant
-  // even when the configured server is unavailable.
+  // 绝不在首个可用输入提示符出现前发起网络请求。
+  // 显式提供已保存的自动登录凭据选项；即使配置的服务器不可用，
+  // 访客模式仍应立即可用。
   const bool OfferSavedLogin =
       AllowAutoLogin &&
       ConfigurationValue("Account", "AutoLogin", false).toBool() &&
@@ -136,20 +136,20 @@ bool RunConsoleLoginGate(bool AllowAutoLogin) {
     WriteConsoleLine("");
     const auto Heading = SectionHeading(UiText("SESSION / Choose how to continue", "会话 / 选择进入方式"));
     WriteConsoleText(Heading.data(), Heading.size());
-    // Wrap before painting: SGR bytes would otherwise consume layout cells.
+    // 绘制前先折行，否则 SGR 字节会占用布局单元。
     const auto MenuLine = [](const std::string &Text, TuiTone Tone) {
       for (const auto &Line : WrapText(Text, TerminalColumns() - 1, "  "))
         WriteConsoleLine(Paint(Line, Tone));
     };
     WriteConsoleLine("  " + Paint("[Enter / S]", TuiTone::Title) + "  " +
                      UiText("Guest / local tools", "访客 / 本地工具"));
-    const std::string Options = Paint(UiText("[L] Sign in", "[L] ??"), TuiTone::Success) + "   " +
-        Paint(UiText("[R] Register", "[R] ??"), TuiTone::Accent) + "   " +
-        Paint(UiText("[Q] Exit", "[Q] ??"), TuiTone::Muted);
+    const std::string Options = Paint(UiText("[L] Sign in", "[L] 登录"), TuiTone::Success) + "   " +
+        Paint(UiText("[R] Register", "[R] 注册"), TuiTone::Accent) + "   " +
+        Paint(UiText("[Q] Exit", "[Q] 退出"), TuiTone::Muted);
     for (const auto &Line : TerminalWrapStyled(Options, TerminalColumns() - 3)) WriteConsoleLine("  " + Line);
     if (OfferSavedLogin)
       MenuLine(UiText("[A] Use saved sign-in (network request)",
-                      "[A] ?????????????"), TuiTone::Warning);
+                      "[A] 使用保存的凭证登录（网络请求）"), TuiTone::Warning);
     MenuLine(UiText("Guest mode keeps local tools available. Account and Chat need sign-in.",
                     "访客可使用本地工具，Account 和 Chat 需要登录。"), TuiTone::Muted);
     std::string Choice;
@@ -207,4 +207,4 @@ bool RunConsoleLoginGate(bool AllowAutoLogin) {
   }
 }
 
-} // namespace AegisNT::Tui
+} // 命名空间 AegisNT::Tui

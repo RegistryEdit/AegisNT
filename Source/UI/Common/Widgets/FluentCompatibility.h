@@ -199,7 +199,9 @@ protected:
 };
 
 inline void InstallFluentCompatibility(QApplication &Application) {
+  if (Application.property("AegisFluentCompatibilityInstalled").toBool()) return;
   Application.installEventFilter(new FluentCompatibilityFilter(&Application));
+  Application.setProperty("AegisFluentCompatibilityInstalled", true);
 }
 
 class FluentInputDialog {

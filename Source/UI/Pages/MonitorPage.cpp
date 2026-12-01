@@ -353,8 +353,6 @@ public:
                               ? HistorySearchEdit->text().trimmed()
                               : QString());
         }
-      } else if (Index == 5) {
-        RefreshRules();
       } else if (Index == 6) {
         const uint64_t Version =
             SharedState->Streams[4].Version.load(std::memory_order_relaxed);
@@ -373,6 +371,11 @@ public:
     });
     QObject::connect(
         Pages, &QStackedWidget::currentChanged, this, [this](int Index) {
+          if (RulesTimer) {
+            RulesTimer->stop();
+            if (Index == 5 && isVisible())
+              RulesTimer->start();
+          }
           if (Index >= 0 && Index < 4) {
             DisplayedVersions[Index] = SharedState->Streams[Index].Version.load(
                 std::memory_order_relaxed);
@@ -396,6 +399,12 @@ public:
           }
         });
     UpdateTimer->start(150);
+    RulesTimer = new QTimer(this);
+    RulesTimer->setInterval(1000);
+    QObject::connect(RulesTimer, &QTimer::timeout, this, [this] {
+      if (isVisible() && Pages && Pages->currentIndex() == 5)
+        RefreshRules(false);
+    });
     TelemetryTimer = new QTimer(this);
     TelemetryTimer->setInterval(1000);
     QObject::connect(TelemetryTimer, &QTimer::timeout, this,
@@ -404,12 +413,16 @@ public:
   }
 
   ~MonitorManagerPage() override {
+    StopBackgroundServicesForExit();
+    G_ActiveMonitorState.reset();
+  }
+
+  void StopBackgroundServicesForExit() {
     StopHttp(false);
     StopNetwork(false);
     StopProcess(false);
     StopSystem(false);
     StopDevices(false);
-    G_ActiveMonitorState.reset();
   }
 
 private:
@@ -535,7 +548,7 @@ private:
     EtwFilterButton = MakeButton("Filter...");
     EtwFilterStatus = new BodyLabel(EtwFilterSummary(EtwFilter));
     Statuses[0] = new BodyLabel("Stopped");
-    KernelTelemetryStatus = new BodyLabel("V3 telemetry: idle");
+    KernelTelemetryStatus = new BodyLabel("Kernel telemetry: idle");
     Controls->addWidget(SystemMode);
     Controls->addWidget(EtwProvidersButton);
     Controls->addWidget(EtwFilterButton);
@@ -834,7 +847,7 @@ private:
       return;
     Statuses[4]->setText("Starting...");
     QPointer<MonitorManagerPage> Page(this);
-    std::thread([Page] {
+    AegisNT::StartBackgroundWork([Page] {
       while (Page && Page->DeviceRunning) {
         MonitorSimpleEvent Evt{};
         if (AegisSentinelPopPnpEvent(&Evt)) {
@@ -846,7 +859,7 @@ private:
           Sleep(50);
         }
       }
-    }).detach();
+    });
     Statuses[4]->setText("Listening for device arrival / removal...");
     DeviceStart->setEnabled(false);
     DeviceStop->setEnabled(true);
@@ -1159,14 +1172,17 @@ private:
     RefreshRules();
   }
 
-  void RefreshRules() {
+  void RefreshRules(bool ReportLoading = true) {
     if (!RulesTable || !RulesStatus)
       return;
-    if (RulesRefreshing.exchange(true))
+    if (RulesRefreshing.exchange(true)) {
+      RulesRefreshPending = RulesRefreshPending || ReportLoading;
       return;
-    RulesStatus->setText("Loading rules...");
+    }
+    if (ReportLoading)
+      AegisNT::SetLocalizedText(RulesStatus, "Loading rules...");
     QPointer<MonitorManagerPage> Page(this);
-    std::thread([Page] {
+    AegisNT::StartBackgroundWork([Page] {
       MonitorRuleList List{};
       const bool Ok = AegisSentinelEnumerateRules(&List);
       const DWORD Error = Ok ? ERROR_SUCCESS : GetLastError();
@@ -1178,16 +1194,63 @@ private:
             if (!Page)
               return;
             Page->RulesRefreshing = false;
+            const bool RefreshPending = std::exchange(Page->RulesRefreshPending, false);
             if (!Ok) {
-              Page->RulesStatus->setText(
+              AegisNT::SetLocalizedText(Page->RulesStatus,
                   QString("Rules unavailable (error %1)").arg(Error));
-              return;
+            } else {
+              Page->ApplyRulesSnapshot(List);
+              // 查询期间的用户编辑需要更新的快照才能保存配置；
+              // 当前结果可能早于该编辑。
+              if (!RefreshPending)
+                Page->PersistRulesIfDirty();
             }
-            Page->Rules.assign(List.Rules, List.Rules + List.Count);
-            Page->PopulateRules();
+            if (RefreshPending)
+              Page->RefreshRules();
           },
           Qt::QueuedConnection);
-    }).detach();
+    });
+  }
+
+  static bool SameRuleDefinition(const MonitorRule &Left,
+                                 const MonitorRule &Right) {
+    return Left.Id == Right.Id && Left.Type == Right.Type &&
+           Left.Action == Right.Action && Left.ProcessId == Right.ProcessId &&
+           Left.Protocol == Right.Protocol && Left.RemotePort == Right.RemotePort &&
+           wcsncmp(Left.Target, Right.Target, std::size(Left.Target)) == 0;
+  }
+
+  void ApplyRulesSnapshot(const MonitorRuleList &List) {
+    bool DefinitionsChanged = Rules.size() != List.Count ||
+                              RulesTable->rowCount() != static_cast<int>(List.Count);
+    for (size_t Index = 0; !DefinitionsChanged && Index < Rules.size(); ++Index)
+      DefinitionsChanged = !SameRuleDefinition(Rules[Index], List.Rules[Index]);
+    if (DefinitionsChanged) {
+      const int SelectedRow = RulesTable->currentRow();
+      const ULONG SelectedId = SelectedRow >= 0 && SelectedRow < static_cast<int>(Rules.size())
+                                   ? Rules[static_cast<size_t>(SelectedRow)].Id : 0;
+      Rules.assign(List.Rules, List.Rules + List.Count);
+      PopulateRules();
+      for (int Row = 0; SelectedId && Row < static_cast<int>(Rules.size()); ++Row) {
+        if (Rules[static_cast<size_t>(Row)].Id == SelectedId) {
+          RulesTable->setCurrentCell(Row, 0);
+          RulesTable->selectRow(Row);
+          break;
+        }
+      }
+    } else {
+      // 命中计数变化频繁；保留其余单元格、选中状态与滚动位置，
+      // 而不是重建整份规则清单。
+      for (size_t Index = 0; Index < Rules.size(); ++Index) {
+        const MonitorRule &Next = List.Rules[Index];
+        if (Rules[Index].HitCount != Next.HitCount) {
+          if (auto *Item = RulesTable->item(static_cast<int>(Index), 7))
+            Item->setText(QString::number(Next.HitCount));
+        }
+        Rules[Index] = Next;
+      }
+    }
+    AegisNT::SetLocalizedText(RulesStatus, QString("Rules: %1").arg(Rules.size()));
   }
 
   static QJsonArray RulesToJson(const std::vector<MonitorRule> &List) {
@@ -1227,12 +1290,13 @@ private:
     if (!RulesDirty)
       return;
     RulesDirty = false;
-    SetConfigurationValue("Monitor", "RulesV3", RulesToJson(Rules));
+    SetConfigurationValue("Monitor", "Rules", RulesToJson(Rules));
   }
 
   void RestoreRulesFromConfig() {
     const QJsonArray Saved =
-        ConfigurationValue("Monitor", "RulesV3", QJsonArray()).toArray();
+        ConfigurationValue("Monitor", "Rules",
+            ConfigurationValue("Monitor", "RulesV3", QJsonArray())).toArray();
     if (Saved.isEmpty())
       return;
     // 仅在内核当前没有规则时恢复,避免重复下发或覆盖运行态。
@@ -1311,8 +1375,6 @@ private:
       RulesTable->setRowHeight(Row, KCompactTableRowHeight);
     }
     SetTableRefreshEnabled(RulesTable, true);
-    RulesStatus->setText(QString("Rules: %1").arg(Rules.size()));
-    PersistRulesIfDirty();
   }
 
   void Populate(int Index) {
@@ -2159,7 +2221,7 @@ private:
                        Updated.ProcessName = ProcessName->text().trimmed();
                        Updated.FilePath = FilePath->text().trimmed();
                        Updated.EventId = EventId->text().trimmed();
-                       Updated.Behavior = Behavior->currentText();
+                       Updated.Behavior = CanonicalComboText(Behavior);
                        Updated.NetworkAddress =
                            NetworkAddress->text().trimmed();
                        Updated.RegistryPath = RegistryPath->text().trimmed();
@@ -2290,7 +2352,7 @@ private:
     SystemStop->setEnabled(false);
     Statuses[0]->setText("Stopped");
     if (KernelTelemetryStatus)
-      KernelTelemetryStatus->setText("V3 telemetry: idle");
+      KernelTelemetryStatus->setText("Kernel telemetry: idle");
   }
 
   void RefreshKernelTelemetry() {
@@ -2300,7 +2362,7 @@ private:
     if (KernelTelemetryRefreshing.exchange(true))
       return;
     QPointer<MonitorManagerPage> Page(this);
-    std::thread([Page] {
+    AegisNT::StartBackgroundWork([Page] {
       MonitorStats Stats{};
       const bool Ok = AegisSentinelQueryStats(&Stats);
       const DWORD Error = Ok ? ERROR_SUCCESS : GetLastError();
@@ -2317,20 +2379,20 @@ private:
               return;
             if (!Ok) {
               Page->KernelTelemetryStatus->setText(
-                  QString("V3 telemetry unavailable (%1)").arg(Error));
+                  QString("Kernel telemetry unavailable (%1)").arg(Error));
               return;
             }
             Page->UpdateKernelTelemetry(Stats);
           },
           Qt::QueuedConnection);
-    }).detach();
+    });
   }
 
   void UpdateKernelTelemetry(const MonitorStats &Stats) {
     const quint64 Dropped = Stats.SystemDropped + Stats.FileDropped +
                             Stats.NetworkDropped;
     KernelTelemetryStatus->setText(
-        QString("V3 seq %1 | queue S %2/%3 F %4/%5 N %6/%7 (cap %8) | lost %9")
+        QString("Kernel sequence %1 | queue S %2/%3 F %4/%5 N %6/%7 (cap %8) | lost %9")
             .arg(Stats.LastSequence)
             .arg(Stats.SystemQueued).arg(Stats.SystemHighWatermark)
             .arg(Stats.FileQueued).arg(Stats.FileHighWatermark)
@@ -2362,18 +2424,22 @@ private:
     SystemMode->setEnabled(false);
     Statuses[0]->setText("Stopping...");
     QPointer<MonitorManagerPage> Page(this);
-    std::thread EtwWorker = std::move(EtwThread);
-    std::unique_ptr<KernelMonitor> KernelWorker = std::move(Kernel);
-    std::thread([Page, EtwWorker = std::move(EtwWorker),
-                 KernelWorker = std::move(KernelWorker), ShowResult]() mutable {
+    struct StopState {
+      std::thread EtwWorker;
+      std::unique_ptr<KernelMonitor> KernelWorker;
+    };
+    auto State = std::make_shared<StopState>();
+    State->EtwWorker = std::move(EtwThread);
+    State->KernelWorker = std::move(Kernel);
+    const auto StopWork = [Page, State, ShowResult] {
       StopTrace();
       SetEtwEventCallback(nullptr);
-      if (KernelWorker) {
-        KernelWorker->Stop();
-        KernelWorker.reset();
+      if (State->KernelWorker) {
+        State->KernelWorker->Stop();
+        State->KernelWorker.reset();
       }
-      if (EtwWorker.joinable())
-        EtwWorker.join();
+      if (State->EtwWorker.joinable())
+        State->EtwWorker.join();
       if (Page)
         QMetaObject::invokeMethod(
             Page,
@@ -2385,7 +2451,10 @@ private:
                 ShowSuccessNotice(Page, "Monitor", "System monitor stopped.");
             },
             Qt::QueuedConnection);
-    }).detach();
+    };
+    // 即使关机流程已拒绝新任务，生命周期清理也必须完成。
+    if (!AegisNT::StartBackgroundWork(StopWork))
+      StopWork();
   }
 
   void StartProcess() {
@@ -2420,7 +2489,7 @@ private:
     }
     const std::filesystem::path DllPath =
         std::filesystem::path(
-            QCoreApplication::applicationDirPath().toStdWString()) /
+            AegisRuntimeDirPath().toStdWString()) /
         L"ExtraDLL" / L"MonitorHook.dll";
     if (!std::filesystem::exists(DllPath)) {
       Dll->Stop();
@@ -2478,8 +2547,8 @@ private:
     ProcessMethod->setEnabled(false);
     Statuses[1]->setText("Stopping...");
     QPointer<MonitorManagerPage> Page(this);
-    std::unique_ptr<DllMonitor> DllWorker = std::move(Dll);
-    std::thread([Page, DllWorker = std::move(DllWorker), ShowResult]() mutable {
+    auto DllWorker = std::shared_ptr<DllMonitor>(std::move(Dll));
+    auto StopWork = [Page, DllWorker, ShowResult]() mutable {
       if (DllWorker) {
         DllWorker->Stop();
         DllWorker.reset();
@@ -2500,12 +2569,14 @@ private:
                 ShowSuccessNotice(Page, "Monitor", "Process monitor stopped.");
             },
             Qt::QueuedConnection);
-    }).detach();
+    };
+    if (!AegisNT::StartBackgroundWork(StopWork))
+      StopWork();
   }
 
   std::filesystem::path ExtraDllPath() const {
     return std::filesystem::path(
-               QCoreApplication::applicationDirPath().toStdWString()) /
+               AegisRuntimeDirPath().toStdWString()) /
            L"ExtraDLL";
   }
 
@@ -2595,7 +2666,7 @@ private:
     }
     Clear(3);
     const std::filesystem::path ExecutableDirectory(
-        QCoreApplication::applicationDirPath().toStdWString());
+        AegisRuntimeDirPath().toStdWString());
     http_capture::Config Config;
     Config.CaptureHttp = true;
     Config.CaptureHttps = true;
@@ -2718,6 +2789,7 @@ private:
   QStringList DisplayedHistoryKeys{};
   uint64_t DisplayedHistoryVersion = 0;
   QTimer *UpdateTimer = nullptr;
+  QTimer *RulesTimer = nullptr;
   QTimer *TelemetryTimer = nullptr;
 
   SearchLineEdit *HistorySearchEdit = nullptr;
@@ -2745,6 +2817,7 @@ private:
   std::vector<MonitorRule> Rules;
   std::atomic_bool RulesRefreshing = false;
   bool RulesDirty = false;
+  bool RulesRefreshPending = false;
   std::atomic_bool KernelTelemetryRefreshing = false;
   void PopulateHistory(const QString &Query) {
     if (!HistoryTable)
@@ -2882,6 +2955,8 @@ protected:
     if (UpdateTimer)
       UpdateTimer->start(150);
     const int Index = Pages->currentIndex();
+    if (RulesTimer && Index == 5)
+      RulesTimer->start();
     if (Index >= 0 && Index < 4) {
       DisplayedVersions[Index] =
           SharedState->Streams[Index].Version.load(std::memory_order_relaxed);
@@ -2902,6 +2977,8 @@ protected:
   void hideEvent(QHideEvent *Event) override {
     if (UpdateTimer)
       UpdateTimer->stop();
+    if (RulesTimer)
+      RulesTimer->stop();
     QWidget::hideEvent(Event);
   }
 };

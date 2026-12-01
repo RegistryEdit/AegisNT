@@ -148,9 +148,9 @@ struct MonitorStats {
 };
 #pragma pack(pop)
 
-static_assert(sizeof(MonitorFilter) == 548, "Monitor V2 filter ABI mismatch");
-static_assert(sizeof(MonitorEvent) == 2196, "Monitor V4 event ABI mismatch");
-static_assert(sizeof(MonitorStats) == 72, "Monitor V3 stats ABI mismatch");
+static_assert(sizeof(MonitorFilter) == 548, "Monitor filter ABI mismatch");
+static_assert(sizeof(MonitorEvent) == 2196, "Monitor event ABI mismatch");
+static_assert(sizeof(MonitorStats) == 72, "Monitor statistics ABI mismatch");
 
 static constexpr const WCHAR *EventTypeToString(MonitorEventType T) {
   switch (T) {

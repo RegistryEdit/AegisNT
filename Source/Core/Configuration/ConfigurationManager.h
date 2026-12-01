@@ -75,11 +75,6 @@ public:
     bool ModulesAutoLoad() const;
     QStringList ModulePaths() const;
 
-    // 服务器配置
-    QString LicenseServerAddress() const;
-    QString ChatServerIP() const;
-    QString ChatServerPort() const;
-
 private:
     QJsonObject Configuration;
     std::atomic<uint64_t> Generation{0};
@@ -91,4 +86,4 @@ private:
 // 全局实例访问
 ConfigurationManager &GlobalConfiguration();
 
-} // namespace AegisNT
+} // 命名空间 AegisNT

@@ -1,4 +1,4 @@
-// ============================================================
+﻿// ============================================================
 // 任务管理器页（TaskManagerPage）：进程/线程双视图管理，
 // 支持结束/挂起、权限令牌设置、句柄查看、内存转储、
 // 注入器与启动方式（LaunchAs）管理等（经 AegisCore 驱动）。
@@ -7,6 +7,7 @@
 
 class TaskManagerPage final : public AegisNT::PageBase {
   static constexpr int KProcessPinnedRole = Qt::UserRole + 1;
+  static constexpr int KProcessImagePathRole = Qt::UserRole + 2;
   static constexpr qint64 KProcessTableRenderBudgetMs = 2;
   static constexpr int KProcessTableRenderMaxRowsPerBatch = 12;
 
@@ -39,6 +40,7 @@ class TaskManagerPage final : public AegisNT::PageBase {
     DWORD IntegrityRid = 0;
     quint64 Eprocess = 0;
     QString Name;
+    QString ImagePath;
     QString User;
     QString EprocessText;
     bool DriverData = false;
@@ -47,6 +49,7 @@ class TaskManagerPage final : public AegisNT::PageBase {
     bool Ppl = false;
     bool Critical = false;
     bool Hidden = false;
+    AegisNT::ProcessEfficiencyState EfficiencyMode;
     UCHAR PplRaw = 0;
   };
 
@@ -65,10 +68,10 @@ class TaskManagerPage final : public AegisNT::PageBase {
   };
 
   // 线程字段的统一显示语义：
-  //   OK        -> 0=KernelMode / 1=UserMode
+  //   成功 -> 0=内核模式 / 1=用户模式
   //   LOOKUP    -> Exited（线程在快照与查找之间退出）
   //   FAULT     -> Unavailable（受保护读取异常）
-  //   NOT_APPLIC-> N/A（PID 0 idle 线程不适用）
+  //   NOT_APPLIC-> N/A（PID 0 空闲线程不适用）
   static QString FormatPreviousMode(const ThreadRow &Row) {
     switch (Row.PrevModeStatus) {
     case THREAD_FIELD_NOT_APPLIC:
@@ -121,6 +124,16 @@ class TaskManagerPage final : public AegisNT::PageBase {
     int NextOperation = 0;
   };
 
+  struct ThreadTableRenderState {
+    quint64 Generation = 0;
+    int NextRow = 0;
+    bool SortingEnabled = false;
+    int SortColumn = -1;
+    Qt::SortOrder SortOrder = Qt::AscendingOrder;
+    QSet<DWORD> SelectedTids;
+    std::vector<ThreadRow> VisibleRows;
+  };
+
 public:
   explicit TaskManagerPage(QWidget *Parent = nullptr) : AegisNT::PageBase(nullptr, Parent) {
     auto *Layout = GetMainLayout();
@@ -153,7 +166,12 @@ public:
     Layout->addLayout(Toolbar);
 
     ProcessTable = MakeTable(
-        {"PID", "Name", "User", "Integrity", "PPL", "EPROCESS", "Parent PID"});
+        {"PID", "Name", "User", "Integrity", "PPL", "EPROCESS", "Parent PID",
+         "Efficiency mode"});
+    ProcessTable->setObjectName("TaskProcesses");
+    ProcessTable->setIconSize(QSize(16, 16));
+    ProcessFallbackIcon = Fluent::coloredIcon(Fluent::IconType::APPLICATION,
+                                             QColor(148, 164, 186), QColor(148, 164, 186));
     ProcessTable->setSelectionMode(QAbstractItemView::ExtendedSelection);
     ProcessTable->setContextMenuPolicy(Qt::CustomContextMenu);
     ProcessTable->setSortingEnabled(true);
@@ -168,6 +186,8 @@ public:
     for (int Column = 3; Column < ProcessTable->columnCount(); ++Column)
       ProcessTable->horizontalHeader()->setSectionResizeMode(
           Column, QHeaderView::ResizeToContents);
+    ProcessTable->horizontalHeader()->moveSection(
+        ProcessTable->horizontalHeader()->visualIndex(1), 0);
     Layout->addWidget(ProcessTable, 1);
     ProcessTable->verticalHeader()->setDefaultSectionSize(
         KCompactTableRowHeight);
@@ -256,10 +276,29 @@ public:
         RefreshProcesses();
     });
     RefreshTimer->start(10000);
-    RefreshProcesses();
   }
 
 private:
+  void UpdateTaskRefreshUi() {
+    const bool ThreadView = ViewCombo && ViewCombo->currentIndex() == 1;
+    const bool IsRendering = ThreadView ? ThreadRendering : Rendering;
+    const bool IsRefreshing =
+        ThreadView ? ThreadsRefreshing.load() : Refreshing.load();
+    const bool Busy = IsRendering || IsRefreshing;
+    RefreshButton->setEnabled(!Busy);
+    RefreshButton->setText(IsRefreshing ? "Refreshing..."
+                          : IsRendering ? "Rendering..." : "Refresh");
+    if (RefreshIndicator) {
+      if (Busy) {
+        RefreshIndicator->show();
+        RefreshIndicator->start();
+      } else {
+        RefreshIndicator->stop();
+        RefreshIndicator->hide();
+      }
+    }
+  }
+
   static QString QueryProcessUser(DWORD Pid) {
     QString Result = "N/A";
     HANDLE Process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, Pid);
@@ -324,19 +363,35 @@ private:
   }
 
   static void QueryProcessDetails(DWORD Pid, ProcessRow &Row,
-                                  QHash<QByteArray, QString> &UserCache) {
+                                  QHash<QByteArray, QString> &UserCache,
+                                  std::vector<WCHAR> &ImagePathBuffer) {
     Row.User = "N/A";
+    Row.ImagePath.clear();
     Row.IntegrityRid = 0;
     Row.HandleCount = 0;
     Row.HandleCountError = ERROR_SUCCESS;
     Row.HandleCountAvailable = false;
+    Row.EfficiencyMode = {};
 
     HANDLE Process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, Pid);
     if (!Process) {
       Row.HandleCountError = GetLastError();
+      Row.EfficiencyMode.ErrorCode = Row.HandleCountError;
       return;
     }
 
+    // Reuse the refresh worker's path buffer and existing process handle in
+    // both enumeration paths. Icon lookup happens only for changed GUI rows.
+    DWORD ImagePathLength = static_cast<DWORD>(ImagePathBuffer.size());
+    if (QueryFullProcessImageNameW(Process, 0, ImagePathBuffer.data(),
+                                  &ImagePathLength)) {
+      Row.ImagePath = QString::fromWCharArray(ImagePathBuffer.data(), ImagePathLength);
+      const QString Name = QFileInfo(Row.ImagePath).fileName();
+      if (!Name.isEmpty())
+        Row.Name = Name;
+    }
+
+    Row.EfficiencyMode = AegisNT::QueryProcessEfficiencyMode(Process);
     Row.HandleCountAvailable =
         GetProcessHandleCount(Process, &Row.HandleCount) != FALSE;
     if (!Row.HandleCountAvailable)
@@ -755,16 +810,11 @@ private:
     }
     if (Refreshing.exchange(true))
       return;
-    RefreshButton->setEnabled(false);
-    RefreshButton->setText("Refreshing...");
+    UpdateTaskRefreshUi();
     SearchEdit->setEnabled(true);
-    if (RefreshIndicator) {
-      RefreshIndicator->show();
-      RefreshIndicator->start();
-    }
     QPointer<TaskManagerPage> Page(this);
     const QSet<DWORD> ProtectedSnapshot = ProtectedPids;
-    std::thread([Page, ProtectedSnapshot] {
+    AegisNT::StartBackgroundWork([Page, ProtectedSnapshot] {
       SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
       std::vector<ProcessRow> Result;
       std::vector<PROCESS_ENUM_ENTRY> DriverEntries;
@@ -791,21 +841,7 @@ private:
           Row.PplRaw = Entry.PplRawLevel;
           Row.Critical = Entry.IsCritical != FALSE;
           Row.Hidden = Entry.IsHidden != FALSE;
-          QueryProcessDetails(Row.Pid, Row, UserCache);
-          HANDLE Process =
-              OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, Row.Pid);
-          if (Process) {
-            DWORD ImagePathLength = static_cast<DWORD>(ImagePath.size());
-            if (QueryFullProcessImageNameW(Process, 0, ImagePath.data(),
-                                           &ImagePathLength)) {
-              const QString FullPath =
-                  QString::fromWCharArray(ImagePath.data(), ImagePathLength);
-              const QString FullName = QFileInfo(FullPath).fileName();
-              if (!FullName.isEmpty())
-                Row.Name = FullName;
-            }
-            CloseHandle(Process);
-          }
+          QueryProcessDetails(Row.Pid, Row, UserCache, ImagePath);
           Row.Eprocess = Entry.ObjectAddress;
           Row.EprocessText = FormatTaskPointer(Row.Eprocess);
           Result.push_back(std::move(Row));
@@ -822,7 +858,7 @@ private:
               Row.ThreadCount = Entry.cntThreads;
               Row.Name = QString::fromWCharArray(Entry.szExeFile);
               ProcessIdToSessionId(Row.Pid, &Row.SessionId);
-              QueryProcessDetails(Row.Pid, Row, UserCache);
+              QueryProcessDetails(Row.Pid, Row, UserCache, ImagePath);
               Row.EprocessText = "-";
               Result.push_back(std::move(Row));
             } while (Process32NextW(Snapshot, &Entry));
@@ -880,11 +916,12 @@ private:
             }
             SortProcessRows(Result);
             Page->Rows = std::move(Result);
-            Page->StatusLabel->setText(QString("%1 processes  |  %2")
-                                           .arg(Page->Rows.size())
-                                           .arg(UsedDriver
-                                                    ? "Driver enumeration"
-                                                    : "Toolhelp fallback"));
+            if (!Page->ViewCombo || Page->ViewCombo->currentIndex() == 0)
+              Page->StatusLabel->setText(QString("%1 processes  |  %2")
+                                             .arg(Page->Rows.size())
+                                             .arg(UsedDriver
+                                                      ? "Driver enumeration"
+                                                      : "Toolhelp fallback"));
             Page->Refreshing = false;
             if (Page->ActiveInspectorDialogs > 0)
               Page->ProcessTablePopulatePending = true;
@@ -892,7 +929,7 @@ private:
               Page->PopulateTable();
           },
           Qt::QueuedConnection);
-    }).detach();
+    });
   }
 
   void PopulateTable() {
@@ -962,8 +999,7 @@ private:
     }
     RenderState = std::move(NextState);
     Rendering = true;
-    RefreshButton->setEnabled(false);
-    RefreshButton->setText("Rendering...");
+    UpdateTaskRefreshUi();
     ProcessTable->setSortingEnabled(false);
     ProcessTable->setUpdatesEnabled(false);
     ContinuePopulateTable(RenderState.Generation);
@@ -977,8 +1013,9 @@ private:
     const QTableWidgetItem *PplItem = ProcessTable->item(Row, 4);
     const QTableWidgetItem *EprocessItem = ProcessTable->item(Row, 5);
     const QTableWidgetItem *ParentPidItem = ProcessTable->item(Row, 6);
+    const QTableWidgetItem *EfficiencyItem = ProcessTable->item(Row, 7);
     if (!PidItem || !NameItem || !UserItem || !IntegrityItem || !PplItem ||
-        !EprocessItem || !ParentPidItem)
+        !EprocessItem || !ParentPidItem || !EfficiencyItem)
       return false;
     const QString PplText =
         Process.Ppl
@@ -990,10 +1027,15 @@ private:
     return PidItem->data(Qt::UserRole).toUInt() == Process.Pid &&
            PidItem->data(KProcessPinnedRole).toBool() == Process.Hidden &&
            NameItem->text() == Process.Name &&
+           NameItem->data(KProcessImagePathRole).toString() == Process.ImagePath &&
            UserItem->text() == Process.User &&
            IntegrityItem->text() == IntegrityName(Process.IntegrityRid) &&
            PplItem->text() == PplText && EprocessItem->text() == EprocessText &&
-           ParentPidItem->text() == QString::number(Process.ParentPid);
+           ParentPidItem->text() == QString::number(Process.ParentPid) &&
+           EfficiencyItem->text() ==
+               AegisNT::FormatProcessEfficiencyMode(Process.EfficiencyMode) &&
+           EfficiencyItem->data(Qt::UserRole).toUInt() ==
+               Process.EfficiencyMode.ErrorCode;
   }
 
   void ContinuePopulateTable(quint64 Generation) {
@@ -1077,21 +1119,26 @@ private:
     }
     ProcessTable->setUpdatesEnabled(true);
     Rendering = false;
-    if (Refreshing.load()) {
-      RefreshButton->setText("Refreshing...");
-      RefreshButton->setEnabled(false);
-    } else {
-      RefreshButton->setText("Refresh");
-      RefreshButton->setEnabled(true);
-      if (RefreshIndicator) {
-        RefreshIndicator->stop();
-        RefreshIndicator->hide();
-      }
-    }
+    UpdateTaskRefreshUi();
     if (RefreshPending && !Refreshing.load()) {
       RefreshPending = false;
       QTimer::singleShot(0, this, [this] { RefreshProcesses(); });
     }
+  }
+
+  QIcon IconForProcess(const QString &ImagePath) {
+    if (ImagePath.isEmpty())
+      return ProcessFallbackIcon;
+    const QString Key = QDir::cleanPath(ImagePath).toCaseFolded();
+    if (const QIcon *Cached = ProcessIconCache.object(Key))
+      return *Cached;
+    QIcon Icon = ProcessIconProvider.icon(QFileInfo(ImagePath));
+    if (Icon.isNull())
+      Icon = ProcessFallbackIcon;
+    // Bounded per-page cache, populated during batched model refreshes rather
+    // than drawing. Cache failures too, so protected/deleted images are cheap.
+    ProcessIconCache.insert(Key, new QIcon(Icon));
+    return Icon;
   }
 
   void FillProcessTableRow(int Row, const ProcessRow &Process) {
@@ -1107,7 +1154,12 @@ private:
                      QVariant::fromValue<qulonglong>(Process.Pid));
     PidItem->setData(KProcessPinnedRole, Process.Hidden);
     ProcessTable->setItem(Row, 0, PidItem);
-    ProcessTable->setItem(Row, 1, CreateItem(Process.Name));
+    auto *NameItem = CreateItem(Process.Name);
+    NameItem->setData(KProcessImagePathRole, Process.ImagePath);
+    NameItem->setIcon(IconForProcess(Process.ImagePath));
+    if (!Process.ImagePath.isEmpty())
+      NameItem->setToolTip(Process.ImagePath);
+    ProcessTable->setItem(Row, 1, NameItem);
     ProcessTable->setItem(Row, 2, CreateItem(Process.User));
     ProcessTable->setItem(Row, 3,
                           CreateItem(IntegrityName(Process.IntegrityRid)));
@@ -1123,6 +1175,14 @@ private:
                                          : Process.EprocessText));
     ProcessTable->setItem(Row, 6,
                           CreateItem(QString::number(Process.ParentPid)));
+    auto *EfficiencyItem = CreateItem(
+        AegisNT::FormatProcessEfficiencyMode(Process.EfficiencyMode));
+    EfficiencyItem->setData(Qt::UserRole,
+                            QVariant::fromValue<quint32>(Process.EfficiencyMode.ErrorCode));
+    if (!Process.EfficiencyMode.Available)
+      EfficiencyItem->setToolTip(QString("Unavailable (error %1)")
+                                     .arg(Process.EfficiencyMode.ErrorCode));
+    ProcessTable->setItem(Row, 7, EfficiencyItem);
     ProcessTable->setRowHeight(Row, KCompactTableRowHeight);
   }
 
@@ -1144,16 +1204,15 @@ private:
 
   void RefreshThreads() {
     // 背景线程分页拉取全量线程数据，UI 线程回填 ThreadRows + 表格。
+    if (ThreadRendering || ThreadsRefreshing.load()) {
+      ThreadsRefreshPending = true;
+      return;
+    }
     if (ThreadsRefreshing.exchange(true))
       return;
-    RefreshButton->setEnabled(false);
-    RefreshButton->setText("Refreshing...");
-    if (RefreshIndicator) {
-      RefreshIndicator->show();
-      RefreshIndicator->start();
-    }
+    UpdateTaskRefreshUi();
     QPointer<TaskManagerPage> Page(this);
-    std::thread([Page] {
+    AegisNT::StartBackgroundWork([Page] {
       SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
       std::vector<ThreadRow> Result;
       ULONG Cursor = 0;
@@ -1190,19 +1249,15 @@ private:
             Page->ThreadRows = std::move(Result);
             Page->ThreadsRefreshing = false;
             // 线程视图激活时回填表格并更新状态栏。
-            if (Page->ViewCombo && Page->ViewCombo->currentIndex() == 1)
+            if (Page->ViewCombo && Page->ViewCombo->currentIndex() == 1) {
+              Page->StatusLabel->setText(
+                  QString("%1 threads").arg(Page->ThreadRows.size()));
               Page->PopulateThreadTable();
-            Page->StatusLabel->setText(
-                QString("%1 threads").arg(Page->ThreadRows.size()));
-            if (Page->RefreshIndicator) {
-              Page->RefreshIndicator->stop();
-              Page->RefreshIndicator->hide();
             }
-            Page->RefreshButton->setText("Refresh");
-            Page->RefreshButton->setEnabled(true);
+            Page->UpdateTaskRefreshUi();
           },
           Qt::QueuedConnection);
-    }).detach();
+    });
   }
 
   void PopulateThreadTable() {
@@ -1222,48 +1277,139 @@ private:
           (Match != PidNames.end() && !Match->second.isEmpty()) ? Match->second
                                                                 : QString();
     }
+    ThreadTableRenderState NextState;
+    NextState.Generation = ++ThreadTableRenderGeneration;
+    if (ThreadRendering) {
+      NextState.SortingEnabled = ThreadRenderState.SortingEnabled;
+      NextState.SortColumn = ThreadRenderState.SortColumn;
+      NextState.SortOrder = ThreadRenderState.SortOrder;
+      NextState.SelectedTids = ThreadRenderState.SelectedTids;
+    } else {
+      NextState.SortingEnabled = ThreadTable->isSortingEnabled();
+      NextState.SortColumn =
+          ThreadTable->horizontalHeader()->sortIndicatorSection();
+      NextState.SortOrder =
+          ThreadTable->horizontalHeader()->sortIndicatorOrder();
+      for (const QModelIndex &Selected :
+           ThreadTable->selectionModel()->selectedRows(0)) {
+        if (const QTableWidgetItem *Item = ThreadTable->item(Selected.row(), 0))
+          NextState.SelectedTids.insert(Item->data(Qt::UserRole).toUInt());
+      }
+    }
     const QString Query = SearchEdit->text().trimmed();
-    ThreadTable->setSortingEnabled(false);
-    ThreadTable->setUpdatesEnabled(false);
-    ThreadTable->setRowCount(0);
-    RowTids.clear();
-    RowTids.reserve(static_cast<qsizetype>(ThreadRows.size()));
-    const auto CreateItem = [](const QString &Text) {
-      return new QTableWidgetItem(Text);
-    };
+    NextState.VisibleRows.reserve(ThreadRows.size());
     for (const ThreadRow &Row : ThreadRows) {
       if (!Query.isEmpty() &&
           !QString::number(Row.Tid).contains(Query) &&
           !QString::number(Row.ProcessId).contains(Query) &&
           !Row.ProcessName.contains(Query, Qt::CaseInsensitive))
         continue;
-      const int RowIndex = ThreadTable->rowCount();
-      ThreadTable->insertRow(RowIndex);
-      RowTids.push_back(Row.Tid);
-      auto *TidItem = new QTableWidgetItem(
-          QString::number(Row.Tid));
-      TidItem->setData(Qt::UserRole,
-                       QVariant::fromValue<qulonglong>(Row.Tid));
-      ThreadTable->setItem(RowIndex, 0, TidItem);
-      ThreadTable->setItem(RowIndex, 1,
-                           CreateItem(QString::number(Row.ProcessId)));
-      ThreadTable->setItem(RowIndex, 2, CreateItem(Row.ProcessName));
-      ThreadTable->setItem(
-          RowIndex, 3,
-          CreateItem(QString("0x%1").arg(Row.Ethread, 0, 16).toUpper()));
-      ThreadTable->setItem(
-          RowIndex, 4,
-          CreateItem(QString("0x%1").arg(Row.StartAddress, 0, 16).toUpper()));
-      // PreviousMode / ApcQueueable 的统一显示语义见 FormatPreviousMode。
-      ThreadTable->setItem(RowIndex, 5, CreateItem(FormatPreviousMode(Row)));
-      ThreadTable->setItem(RowIndex, 6, CreateItem(FormatApcQueueable(Row)));
-      ThreadTable->setItem(
-          RowIndex, 7, CreateItem(QString::number(Row.Priority)));
-      ThreadTable->setItem(RowIndex, 8,
-                           CreateItem(QString::number(Row.State)));
-      ThreadTable->setRowHeight(RowIndex, KCompactTableRowHeight);
+      NextState.VisibleRows.push_back(Row);
+    }
+    ThreadRenderState = std::move(NextState);
+    ThreadRendering = true;
+    ThreadTable->setSortingEnabled(false);
+    ThreadTable->setUpdatesEnabled(false);
+    // 批处理期间旧行可能被不同 TID 复用。不要让右键菜单或
+    // 详情检查器作用于这一中间表格状态。
+    ThreadTable->setEnabled(false);
+    RowTids.clear();
+    UpdateTaskRefreshUi();
+    ContinuePopulateThreadTable(ThreadRenderState.Generation);
+  }
+
+  void ContinuePopulateThreadTable(quint64 Generation) {
+    if (!ThreadRendering || Generation != ThreadTableRenderGeneration)
+      return;
+    // 由 showEvent 或 SwitchView 恢复执行；页面隐藏时不做轮询循环。
+    if (!isVisible() || !ThreadTable->isVisible())
+      return;
+
+    QElapsedTimer Timer;
+    Timer.start();
+    int RowsProcessed = 0;
+    const int TargetRowCount =
+        static_cast<int>(ThreadRenderState.VisibleRows.size());
+    while (RowsProcessed < KProcessTableRenderMaxRowsPerBatch &&
+           Timer.elapsed() < KProcessTableRenderBudgetMs) {
+      if (ThreadTable->rowCount() > TargetRowCount) {
+        // 从末尾分批裁剪，而不是用 clearContents()/setRowCount(0)
+        // 一次性删除数千个单元格。
+        ThreadTable->removeRow(ThreadTable->rowCount() - 1);
+      } else if (ThreadRenderState.NextRow < TargetRowCount) {
+        const int Row = ThreadRenderState.NextRow++;
+        if (Row == ThreadTable->rowCount())
+          ThreadTable->insertRow(Row);
+        FillThreadTableRow(Row, ThreadRenderState.VisibleRows[Row]);
+      } else {
+        break;
+      }
+      ++RowsProcessed;
+    }
+    if (ThreadTable->rowCount() > TargetRowCount ||
+        ThreadRenderState.NextRow < TargetRowCount) {
+      QTimer::singleShot(1, this,
+                        [this, Generation] {
+                          ContinuePopulateThreadTable(Generation);
+                        });
+      return;
+    }
+
+    ThreadTable->setSortingEnabled(ThreadRenderState.SortingEnabled);
+    if (ThreadRenderState.SortingEnabled && ThreadRenderState.SortColumn >= 0 &&
+        ThreadRenderState.SortColumn < ThreadTable->columnCount())
+      ThreadTable->sortItems(ThreadRenderState.SortColumn,
+                             ThreadRenderState.SortOrder);
+    ThreadTable->clearSelection();
+    RowTids.reserve(ThreadTable->rowCount());
+    for (int Row = 0; Row < ThreadTable->rowCount(); ++Row) {
+      const QTableWidgetItem *Item = ThreadTable->item(Row, 0);
+      const DWORD Tid = Item ? Item->data(Qt::UserRole).toUInt() : 0;
+      RowTids.push_back(Tid);
+      if (ThreadRenderState.SelectedTids.contains(Tid))
+        ThreadTable->selectionModel()->select(
+            ThreadTable->model()->index(Row, 0),
+            QItemSelectionModel::Select | QItemSelectionModel::Rows);
     }
     ThreadTable->setUpdatesEnabled(true);
+    ThreadTable->setEnabled(true);
+    ThreadRendering = false;
+    ThreadRenderState.VisibleRows.clear();
+    UpdateTaskRefreshUi();
+    if (ThreadsRefreshPending && !ThreadsRefreshing.load()) {
+      ThreadsRefreshPending = false;
+      QTimer::singleShot(0, this, [this] {
+        if (isVisible() && ViewCombo && ViewCombo->currentIndex() == 1)
+          RefreshThreads();
+      });
+    }
+  }
+
+  void FillThreadTableRow(int RowIndex, const ThreadRow &Row) {
+    const auto SetText = [this, RowIndex](int Column, const QString &Text) {
+      auto *Item = ThreadTable->item(RowIndex, Column);
+      if (!Item) {
+        Item = new QTableWidgetItem(Text);
+        ThreadTable->setItem(RowIndex, Column, Item);
+      } else if (Item->text() != Text) {
+        Item->setText(Text);
+      }
+      return Item;
+    };
+    auto *TidItem = SetText(0, QString::number(Row.Tid));
+    if (TidItem->data(Qt::UserRole).toUInt() != Row.Tid)
+      TidItem->setData(Qt::UserRole,
+                       QVariant::fromValue<qulonglong>(Row.Tid));
+    SetText(1, QString::number(Row.ProcessId));
+    SetText(2, Row.ProcessName);
+    SetText(3, QString("0x%1").arg(Row.Ethread, 0, 16).toUpper());
+    SetText(4, QString("0x%1").arg(Row.StartAddress, 0, 16).toUpper());
+    SetText(5, FormatPreviousMode(Row));
+    SetText(6, FormatApcQueueable(Row));
+    SetText(7, QString::number(Row.Priority));
+    SetText(8, QString::number(Row.State));
+    if (ThreadTable->rowHeight(RowIndex) != KCompactTableRowHeight)
+      ThreadTable->setRowHeight(RowIndex, KCompactTableRowHeight);
   }
 
   void SwitchView(int Index) {
@@ -1278,6 +1424,7 @@ private:
       if (ThreadRows.empty())
         RefreshThreads();
     }
+    UpdateTaskRefreshUi();
   }
 
   void ShowThreadMenu(const QPoint &Position) {
@@ -1410,6 +1557,7 @@ private:
   // 单线程共享操作菜单（主线程视图 + Inspector 复用）。
   void ShowThreadActionsMenu(ULONG Tid, ULONG Pid, QWidget *Target) {
     auto *Menu = new RoundMenu(QString(), this);
+    AddMenuAction(Menu, "Thread stacks / waits", [this, Pid, Tid] { AegisNT::ShowKernelDiagnostics(Pid, Tid, 0, this); });
     AddMenuAction(Menu, "Suspend", [this, Tid] {
       if (SuspendThreadKernel(Tid))
         ShowSuccessNotice(this, "Suspend",
@@ -1828,6 +1976,36 @@ private:
     ConnectMenuAction(Action, this, Handler);
   }
 
+  void SetSelectedProcessEfficiencyMode(const std::vector<DWORD> &Pids,
+                                        bool Enabled) {
+    size_t Completed = 0;
+    QStringList Failures;
+    for (DWORD Pid : Pids) {
+      DWORD ErrorCode = ERROR_SUCCESS;
+      DWORD RollbackError = ERROR_SUCCESS;
+      if (AegisNT::SetProcessEfficiencyMode(Pid, Enabled, ErrorCode, RollbackError)) {
+        ++Completed;
+      } else {
+        QString Failure = QString("PID %1: error %2").arg(Pid).arg(ErrorCode);
+        if (RollbackError != ERROR_SUCCESS)
+          Failure += QString("; priority rollback failed (error %1)")
+                         .arg(RollbackError);
+        Failures << Failure;
+      }
+    }
+    const QString Message =
+        QString(Enabled ? "Efficiency mode enabled for %1 of %2 process(es)."
+                        : "Efficiency mode disabled for %1 of %2 process(es).")
+            .arg(Completed).arg(Pids.size());
+    if (Failures.isEmpty())
+      ShowSuccessNotice(this, "Efficiency mode", Message);
+    else
+      ShowErrorNotice(this, "Efficiency mode", Message + "\n" + Failures.join("\n"));
+    if (Completed != 0)
+      AegisNT::Tui::MarkMutated();
+    RefreshProcesses();
+  }
+
   void ShowProcessMenu(const QPoint &Position) {
     const QModelIndex Index = ProcessTable->indexAt(Position);
     if (!Index.isValid())
@@ -1855,6 +2033,8 @@ private:
       return;
 
     auto *Menu = new RoundMenu(QString(), this);
+    AddMenuAction(Menu, "VAD tree", [this, Pid] { AegisNT::ShowKernelDiagnostics(Pid, 0, 1, this); });
+    AddMenuAction(Menu, "ALPC / shared Sections", [this, Pid] { AegisNT::ShowKernelDiagnostics(Pid, 0, 3, this); });
     AddMenuAction(Menu, "Copy", [this] {
       QStringList Lines;
       for (const QModelIndex &Selected :
@@ -1876,6 +2056,15 @@ private:
     Menu->addSeparator();
     AddMenuAction(Menu, "Terminate",
                   [this, SelectedPids] { ShowTerminateDialog(SelectedPids); });
+
+    auto *EfficiencyMenu = new RoundMenu("Efficiency mode", Menu);
+    AddMenuAction(EfficiencyMenu, "Enable efficiency mode", [this, SelectedPids] {
+      SetSelectedProcessEfficiencyMode(SelectedPids, true);
+    });
+    AddMenuAction(EfficiencyMenu, "Disable efficiency mode", [this, SelectedPids] {
+      SetSelectedProcessEfficiencyMode(SelectedPids, false);
+    });
+    Menu->addMenu(EfficiencyMenu);
 
     auto *PplMenu = new RoundMenu("PPL", Menu);
     AddMenuAction(PplMenu, "RemovePPL", [this, SelectedPids] {
@@ -2298,7 +2487,8 @@ private:
     Layout->addLayout(Buttons);
 
     QObject::connect(Mode, &ComboBox::currentTextChanged, Dialog,
-                     [CustomPidLabel, CustomPid](const QString &Text) {
+                     [Mode, CustomPidLabel, CustomPid](const QString &) {
+                       const QString Text = CanonicalComboText(Mode);
                        const bool IsCustom =
                            Text.compare("Custom", Qt::CaseInsensitive) == 0;
                        CustomPidLabel->setVisible(IsCustom);
@@ -2308,7 +2498,7 @@ private:
     QObject::connect(
         Apply, &QPushButton::clicked, Dialog,
         [this, Dialog, Mode, CustomPid, Pid] {
-          const QString Choice = Mode->currentText();
+          const QString Choice = CanonicalComboText(Mode);
           bool Success = false;
           QString SuccessText;
           if (Choice.compare("Custom", Qt::CaseInsensitive) == 0) {
@@ -2428,7 +2618,8 @@ private:
     };
     UpdateModeVisibility(false);
     QObject::connect(Mode, &ComboBox::currentTextChanged, Dialog,
-                     [UpdateModeVisibility](const QString &Text) {
+                     [Mode, UpdateModeVisibility](const QString &) {
+                       const QString Text = CanonicalComboText(Mode);
                        UpdateModeVisibility(Text.compare("Custom",
                                                          Qt::CaseInsensitive) ==
                                             0);
@@ -2438,7 +2629,7 @@ private:
         Apply, &QPushButton::clicked, Dialog,
         [this, Dialog, Mode, RenameTitles, SourcePid, ImagePath, FakePid,
          ParentPid, Pid] {
-          const QString Choice = Mode->currentText();
+          const QString Choice = CanonicalComboText(Mode);
           const bool IsCustom =
               Choice.compare("Custom", Qt::CaseInsensitive) == 0;
           QString BaseName;
@@ -3475,7 +3666,7 @@ private:
       Loading->show();
       Loading->start();
       LoadStatus->setText("Refreshing process data...");
-      std::thread([SafeDialog, Pid, Summary, Token, Threads, Handles, Modules,
+      AegisNT::StartBackgroundWork([SafeDialog, Pid, Summary, Token, Threads, Handles, Modules,
                    Memory, Eprocess, Mitigations, PebText, Loading, LoadStatus,
                    InspectorSearch, HasSelectedProcess, StaticSummaryRows,
                    RefreshBusy, InspectThreadRows, this] {
@@ -3984,7 +4175,7 @@ private:
               },
               Qt::QueuedConnection);
         }
-      }).detach();
+      });
     };
     QObject::connect(RefreshButton, &QPushButton::clicked, Dialog,
                      [RefreshInspector] { (*RefreshInspector)(); });
@@ -4157,7 +4348,7 @@ private:
           const std::wstring WidePath =
               QDir::toNativeSeparators(Path).toStdWString();
           BOOL Result = FALSE;
-          QString MethodName = Method->currentText();
+          QString MethodName = CanonicalComboText(Method);
           switch (Method->currentIndex()) {
           case 0:
             Result = Inject_RemoteThread(Pid, WidePath);
@@ -4226,6 +4417,9 @@ private:
   PushButton *RefreshButton = nullptr;
   IndeterminateProgressRing *RefreshIndicator = nullptr;
   TableWidget *ProcessTable = nullptr;
+  QFileIconProvider ProcessIconProvider;
+  QCache<QString, QIcon> ProcessIconCache{256};
+  QIcon ProcessFallbackIcon;
   int ActiveInspectorDialogs = 0;
   bool ProcessTablePopulatePending = false;
   std::vector<ProcessRow> Rows;
@@ -4242,6 +4436,10 @@ private:
   std::vector<ThreadRow> ThreadRows;
   QVector<DWORD> RowTids;
   std::atomic_bool ThreadsRefreshing = false;
+  bool ThreadRendering = false;
+  bool ThreadsRefreshPending = false;
+  quint64 ThreadTableRenderGeneration = 0;
+  ThreadTableRenderState ThreadRenderState;
 
 protected:
   void showEvent(QShowEvent *Event) override {
@@ -4249,10 +4447,14 @@ protected:
     if (AutoRefreshTimer)
       AutoRefreshTimer->start(10000);
     // 页面显示时按当前视图刷新。
-    if (ViewCombo && ViewCombo->currentIndex() == 1)
-      RefreshThreads();
-    else
+    if (ViewCombo && ViewCombo->currentIndex() == 1) {
+      if (ThreadRendering)
+        ContinuePopulateThreadTable(ThreadRenderState.Generation);
+      else if (!ThreadsRefreshing.load())
+        RefreshThreads();
+    } else {
       RefreshProcesses();
+    }
   }
 
   void hideEvent(QHideEvent *Event) override {

@@ -61,4 +61,4 @@ private:
 // 全局实例
 AuthService &GlobalAuthService();
 
-} // namespace AegisNT
+} // 命名空间 AegisNT

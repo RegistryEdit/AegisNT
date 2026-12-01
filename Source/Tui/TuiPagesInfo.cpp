@@ -13,8 +13,7 @@
 namespace AegisNT::Tui {
 namespace {
 
-// 与 GUI 的 InformationOverviewPage::CpuTimes 相同：GetSystemTimes 的
-// FILETIME 累计值（kernel 时间已包含 idle 时间，属于 Win32 语义）。
+// GetSystemTimes 的 FILETIME 累计值，内核时间已包含空闲时间。
 struct InfoCpuTimes {
   uint64_t Idle = 0;
   uint64_t Kernel = 0;
@@ -108,7 +107,7 @@ struct InfoPageStaticValues {
                                 .fileName())
                        .arg(QCoreApplication::applicationPid()));
     this->ApplicationPath = InfoPageText(QDir::toNativeSeparators(
-        QCoreApplication::applicationDirPath()));
+        AegisRuntimeDirPath()));
   }
 };
 
@@ -120,7 +119,7 @@ std::string InfoPageJoinPercent(const QString &Center, const QString &First,
   return InfoPageText(Parts.join(" | "));
 }
 
-} // namespace
+} // 命名空间
 
 class TuiInformationPage final : public TuiPage {
 public:
@@ -246,7 +245,7 @@ private:
     }
 
     std::string DiskValue = "Unavailable";
-    const QStorageInfo Storage(QCoreApplication::applicationDirPath());
+    const QStorageInfo Storage(AegisRuntimeDirPath());
     if (Storage.isValid() && Storage.isReady()) {
       const quint64 Total = static_cast<quint64>(Storage.bytesTotal());
       const quint64 Free = static_cast<quint64>(Storage.bytesAvailable());
@@ -360,4 +359,4 @@ std::unique_ptr<TuiPage> MakeInformationPage(int Index) {
   return std::make_unique<TuiInformationPage>(Index);
 }
 
-} // namespace AegisNT::Tui
+} // 命名空间 AegisNT::Tui

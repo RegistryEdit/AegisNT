@@ -145,4 +145,4 @@ inline std::string OpenFolderDialog(GLFWwindow *Window) {
   return Result;
 }
 
-} // namespace Platform
+} // 命名空间 Platform

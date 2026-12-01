@@ -1,5 +1,6 @@
 #include "AuthService.h"
 #include "../Configuration/ConfigurationManager.h"
+#include "../Configuration/ServerEndpoints.h"
 #include "../../AppContext.h"
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -78,16 +79,7 @@ QString AuthService::DecryptPassword(const QString &Encrypted) {
 }
 
 QString AuthService::GetAuthServerAddress() const {
-    ConfigurationManager &Config = GlobalConfiguration();
-    QString Address = Config.LicenseServerAddress().trimmed();
-
-    while (Address.endsWith('/'))
-        Address.chop(1);
-
-    if (Address.isEmpty())
-        Address = "http://localhost:8888";
-
-    return Address;
+    return ServerEndpoints::LicenseAddress();
 }
 
 QJsonObject AuthService::SendAuthRequest(const QString &Endpoint,
@@ -158,6 +150,7 @@ void AuthService::HandleLoginSuccess(QWidget *NoticeParent,
     Ctx.Account.UserName = CleanUsername;
     Ctx.Account.Title = Title;
     Ctx.Account.UserType = UserType;
+    Ctx.Account.Premium = Data.value("Edition").toString() == "premium";
     Ctx.Account.Token = Token;
     NotifyAccountSessionChanged();
 
@@ -222,6 +215,7 @@ void AuthService::Logout() {
     Ctx.Account.UserName.clear();
     Ctx.Account.Title.clear();
     Ctx.Account.UserType = 0;
+    Ctx.Account.Premium = false;
     Ctx.Account.Token.clear();
     NotifyAccountSessionChanged();
 
@@ -311,4 +305,4 @@ AuthService &GlobalAuthService() {
     return Instance;
 }
 
-} // namespace AegisNT
+} // 命名空间 AegisNT

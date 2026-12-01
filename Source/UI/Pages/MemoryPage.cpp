@@ -1,89 +1,15 @@
-// 进程内存扩展功能(AOB 扫描 / 模块转储)的辅助定义�?
-namespace {
-
-struct PatternByte {
-  unsigned char Value = 0;
-  bool Wildcard = false;
-};
-
-struct PatternScanHit {
-  ULONG_PTR Address = 0;
-  ULONG_PTR RegionBase = 0;
-  ULONG Protect = 0;
-  ULONG Type = 0;
-  unsigned char Context[16] = {};
-};
-
-bool MemoryProtectReadable(ULONG Protect) {
-  if (Protect & PAGE_GUARD)
-    return false;
-  switch (Protect & 0xFF) {
-  case PAGE_READONLY:
-  case PAGE_READWRITE:
-  case PAGE_WRITECOPY:
-  case PAGE_EXECUTE_READ:
-  case PAGE_EXECUTE_READWRITE:
-  case PAGE_EXECUTE_WRITECOPY:
-    return true;
-  default:
-    return false;  // �?PAGE_NOACCESS / PAGE_EXECUTE(不可�?
-  }
-}
-
-// 在缓冲区内按通配符模式查�?返回匹配起始下标,无匹配返�?npos�?
-size_t MemoryPatternFind(const unsigned char *Data, size_t Size,
-                         const std::vector<PatternByte> &Pattern) {
-  if (Pattern.empty() || Size < Pattern.size())
-    return static_cast<size_t>(-1);
-  const size_t Last = Size - Pattern.size();
-  for (size_t Offset = 0; Offset <= Last; ++Offset) {
-    size_t Index = 0;
-    for (; Index < Pattern.size(); ++Index) {
-      if (!Pattern[Index].Wildcard && Data[Offset + Index] != Pattern[Index].Value)
-        break;
-    }
-    if (Index == Pattern.size())
-      return Offset;
-  }
-  return static_cast<size_t>(-1);
-}
-
-} // namespace
-
 QWidget *CreateMemoryPage() {
   auto *Page = new AegisNT::PageBase(nullptr);
   auto *Layout = Page->GetMainLayout();
   ConfigurePageLayout(Layout);
-  auto *Hint =
-      MakeLabel("Process ID accepts 0. `0` means kernel mode memory access; "
-                "the method box selects the kernel access path.",
-                11, KTextMuted);
-  Hint->setWordWrap(true);
-  Layout->addWidget(Hint);
-  auto *TargetLayout = new QHBoxLayout;
-  ConfigureToolbarLayout(TargetLayout);
-  auto *Pid = new LineEdit;
-  auto *Address = new LineEdit;
-  Pid->setPlaceholderText("Process ID (0 = kernel mode)");
-  Address->setPlaceholderText("Address, for example 0x7FF612340000");
-  Pid->setMaximumWidth(190);
-  TargetLayout->addWidget(Pid);
-  TargetLayout->addWidget(Address, 1);
-  Layout->addLayout(TargetLayout);
-  auto *ReadLayout = new QHBoxLayout;
-  ConfigureToolbarLayout(ReadLayout);
-  auto *ReadSize = new LineEdit;
-  ReadSize->setText("256");
-  ReadSize->setPlaceholderText("Read size (1-4096)");
-  auto *MethodBox = new ComboBox;
-  MethodBox->addItems({"Auto", "MDL map", "CR0 WP-off", "Direct map"});
-  MethodBox->setToolTip(
-      "Kernel-mode access method, used when PID is 0.");
-  auto *ReadButton = MakeButton("Read", true);
-  ReadLayout->addWidget(ReadSize, 1);
-  ReadLayout->addWidget(MethodBox);
-  ReadLayout->addWidget(ReadButton);
-  Layout->addLayout(ReadLayout);
+  auto *Editor = new AegisNT::MemoryRangeEditor(
+      [](quint64 address, char *data, int size, int method, unsigned long &error) {
+        ULONG count = 0;
+        if (!KernelReadMemory(address, data, size, &count, static_cast<KRNL_MEMRW_METHOD>(method)))
+          error = G_LastAegisCoreError;
+        return int(count);
+      }, Page);
+  Layout->addWidget(Editor);
   auto *MemoryTabs = new TabBar;
   MemoryTabs->setAddButtonVisible(false);
   MemoryTabs->setTabsClosable(false);
@@ -95,35 +21,8 @@ QWidget *CreateMemoryPage() {
                      Fluent::IconType::SEARCH);
   Layout->addWidget(MemoryTabs);
   auto *MemoryPages = new QStackedWidget;
-  auto *ViewerPage = new AegisNT::PageBase(nullptr);
-  auto *ViewerLayout = new QHBoxLayout;
-  ConfigureToolbarLayout(ViewerLayout);
-  auto *HexPanel = new QVBoxLayout;
-  auto *AsciiPanel = new QVBoxLayout;
-  HexPanel->setContentsMargins(0, 0, 0, 0);
-  HexPanel->setSpacing(6);
-  AsciiPanel->setContentsMargins(0, 0, 0, 0);
-  AsciiPanel->setSpacing(6);
-  auto *HexLabel = MakeLabel("HEX", 11, KTextMuted);
-  auto *AsciiLabel = MakeLabel("ASCII", 11, KTextMuted);
-  auto *HexView = new PlainTextEdit;
-  auto *AsciiView = new PlainTextEdit;
-  HexView->setPlaceholderText(
-      "Hex bytes for read/write, for example: 48 8B 05 00 FF");
-  AsciiView->setPlaceholderText("ASCII view of the latest read result");
-  HexView->setFont(QFont("Cascadia Mono", 10));
-  AsciiView->setFont(QFont("Cascadia Mono", 10));
-  AsciiView->setReadOnly(true);
-  InstallFluentScrollBar(HexView, Qt::Vertical);
-  InstallFluentScrollBar(AsciiView, Qt::Vertical);
-  HexPanel->addWidget(HexLabel);
-  HexPanel->addWidget(HexView, 1);
-  AsciiPanel->addWidget(AsciiLabel);
-  AsciiPanel->addWidget(AsciiView, 1);
-  ViewerLayout->addLayout(HexPanel, 3);
-  ViewerLayout->addLayout(AsciiPanel, 2);
-  ViewerPage->GetMainLayout()->addLayout(ViewerLayout);
-  MemoryPages->addWidget(ViewerPage);
+  MemoryPages->addWidget(Editor->viewer());
+  Editor->showViewer = [MemoryTabs] { MemoryTabs->setCurrentIndex(0); };
   auto *PhysicalTable = MakeTable({"Range", "Base", "End", "Bytes", "Size"});
   PhysicalTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
   PhysicalTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
@@ -152,17 +51,14 @@ QWidget *CreateMemoryPage() {
   SuspectLayout->addWidget(SuspectTable, 1);
   MemoryPages->addWidget(SuspectPage);
 
-  // ---- Pattern Scan / Dump / PTE Walk / Region Ops ----
-  auto ParsePidOnly = [Page, Pid](ULONG &ProcessId, bool Notify = true) {
-    bool Ok = false;
-    const qulonglong PidValue = Pid->text().trimmed().toULongLong(&Ok, 0);
-    if (!Ok || PidValue == 0 || PidValue > 0xFFFFFFFFull) {
-      if (Notify)
-        ShowWarningNotice(Page, "Memory",
-                          "Enter a valid non-zero target process ID.");
+  // ---- 模式扫描 / 转储 / PTE 遍历 / 内存区域操作 ----
+  auto ParsePidOnly = [Page, Editor](ULONG &ProcessId, bool Notify = true) {
+    quint32 id = 0;
+    if (!Editor->processId(id)) {
+      if (Notify) ShowWarningNotice(Page, "Memory", "Enter a valid non-zero target process ID.");
       return false;
     }
-    ProcessId = static_cast<ULONG>(PidValue);
+    ProcessId = id;
     return true;
   };
 
@@ -177,11 +73,22 @@ QWidget *CreateMemoryPage() {
   PatternEdit->setPlaceholderText(
       "Pattern with ?? wildcards, e.g. 48 8B ?? 05 ?? ?? ?? ??");
   auto *ScanGo = MakeButton("Scan", true);
+  auto *ScanCancel = MakeButton("Cancel");
+  ScanCancel->setEnabled(false);
+  auto ActiveScan = std::make_shared<std::weak_ptr<AegisNT::OperationTask>>();
+  QObject::connect(ScanCancel, &QPushButton::clicked, Page, [ActiveScan, ScanCancel] {
+    if (auto Task = ActiveScan->lock()) Task->Cancel();
+    ScanCancel->setEnabled(false);
+  });
+  QObject::connect(Page, &QObject::destroyed, [ActiveScan] {
+    if (auto Task = ActiveScan->lock()) Task->Cancel();
+  });
   auto *ScanStatus = new BodyLabel(
       "Scans committed readable regions of the target process "
       "(max 1000 hits, 512 MiB).");
   ScanCtrl->addWidget(PatternEdit, 1);
   ScanCtrl->addWidget(ScanGo);
+  ScanCtrl->addWidget(ScanCancel);
   ScanLayout->addLayout(ScanCtrl);
   ScanLayout->addWidget(ScanStatus, 1);
   auto *ScanTable = MakeTable({"Address", "Region Base", "Protect", "Type",
@@ -194,183 +101,72 @@ QWidget *CreateMemoryPage() {
   ScanLayout->addWidget(ScanTable, 1);
   MemoryPages->addWidget(ScanTab);
 
-  QObject::connect(
-      ScanGo, &QPushButton::clicked, Page,
-      [Page, PatternEdit, ScanGo, ScanStatus, ScanTable, ParsePidOnly] {
-        ULONG ProcessId = 0;
-        if (!ParsePidOnly(ProcessId))
-          return;
-        std::vector<PatternByte> Pattern;
-        const QStringList Tokens =
-            PatternEdit->text().split(QRegularExpression("[\\s,]+"),
-                                      Qt::SkipEmptyParts);
-        if (Tokens.isEmpty() || Tokens.size() > 256) {
-          ShowWarningNotice(Page, "Memory",
-                            "Enter 1-256 pattern bytes.");
-          return;
-        }
-        for (const QString &Token : Tokens) {
-          if (Token == "??" || Token == "*" || Token == "?") {
-            Pattern.push_back({0, true});
-            continue;
+  auto ScanState = std::make_shared<AegisNT::MemoryScanSnapshot>();
+  ScanGo->setText("Scan / refine...");
+  QObject::connect(ScanGo, &QPushButton::clicked, Page,
+      [Page, Editor, PatternEdit, ScanGo, ScanCancel, ActiveScan, ScanStatus, ScanTable, ParsePidOnly, ScanState] {
+    ULONG ProcessId = 0; if (!ParsePidOnly(ProcessId)) return;
+    AegisNT::OperationSpec Spec{"memory.scan", "Memory scan / refinement", "Execute", {QString::number(ProcessId)}, {}};
+    const QVector<AegisNT::OperationParameter> PatternField{{"pattern", "Byte pattern", "48 8B ??", false, true, PatternEdit->text()}};
+    Spec.Modes.append({"first", "New pattern scan", "Scan readable committed regions, up to 512 MiB / 1000 matches. Replaces the candidate set.", true, {}, PatternField});
+    const bool CanRefine = ScanState->Pid == ProcessId && ScanState->Created && !ScanState->Hits.isEmpty();
+    const QString Missing = "Run an initial scan for this process first";
+    Spec.Modes.append({"match", "Match a new pattern", "Re-read previous candidates. Pattern width must match the initial scan.", CanRefine, Missing, PatternField});
+    Spec.Modes.append({"changed", "Keep changed bytes", "Compare each candidate with its preceding sample; keep changed values.", CanRefine, Missing, {}});
+    Spec.Modes.append({"unchanged", "Keep unchanged bytes", "Compare each candidate with its preceding sample; keep identical values.", CanRefine, Missing, {}});
+    auto *Dialog = new AegisNT::OperationModeDialog(Page, Spec,
+        [Guard = QPointer<QWidget>(Page), Editor, revision = Editor->revision(), ProcessId, ScanGo, ScanCancel, ActiveScan, ScanStatus, ScanTable, ScanState, PatternEdit](const AegisNT::OperationSelection &S) {
+      if (!Guard || Editor->revision() != revision) return;
+      ScanGo->setEnabled(false); ScanCancel->setEnabled(true); ScanStatus->setText("Scanning...");
+      if (S.Parameters.contains("pattern")) PatternEdit->setText(S.Parameters.value("pattern").toString());
+      const auto Previous = *ScanState;
+      *ActiveScan = AegisNT::SubmitOperation("Memory scan / " + S.ModeId,
+          [Guard, Editor, revision, ProcessId, ScanGo, ScanCancel, ActiveScan, ScanStatus, ScanTable, ScanState, Previous, S](AegisNT::OperationTask &Task) {
+        auto Result = AegisNT::ScanProcessMemory(ProcessId, S.ModeId, S.Parameters.value("pattern").toString(), Previous, Task);
+        const bool Cancelled = Task.IsCancelled();
+        AegisNT::OperationItemResult Item; Item.Target = QString::number(ProcessId); Item.Method = S.ModeId;
+        Item.Succeeded = Result.Error.isEmpty() && !Cancelled;
+        Item.State = Cancelled ? "Cancelled" : Item.Succeeded ? "Scanned" : "Failed";
+        Item.Detail = Result.Error;
+        Item.Data = {{"hits", Result.Snapshot.Hits.size()}, {"bytesRead", QString::number(Result.BytesRead)}, {"unreadable", Result.Unreadable}, {"truncated", Result.Truncated}};
+        Task.AddResult(Item);
+        QMetaObject::invokeMethod(qApp, [Guard, Editor, revision, ScanGo, ScanCancel, ActiveScan, ScanStatus, ScanTable, ScanState, Result, Cancelled] {
+          if (!Guard) return;
+          ScanGo->setEnabled(true);
+          ScanCancel->setEnabled(false);
+          ActiveScan->reset();
+          if (Editor->revision() != revision) { ScanStatus->clear(); return; }
+          if (Cancelled || !Result.Error.isEmpty()) {
+            ScanStatus->setText(Cancelled ? "Cancelled; previous candidate set retained." : Result.Error); return;
           }
-          QString Hex = Token;
-          if (Hex.startsWith("0x", Qt::CaseInsensitive))
-            Hex.remove(0, 2);
-          bool Ok = false;
-          const uint Value = Hex.toUInt(&Ok, 16);
-          if (!Ok || Hex.size() > 2 || Value > 0xFF) {
-            ShowWarningNotice(Page, "Memory",
-                              "Invalid pattern byte: " + Token);
-            return;
+          *ScanState = Result.Snapshot;
+          const bool Sorting = ScanTable->isSortingEnabled(); ScanTable->setSortingEnabled(false); ScanTable->setRowCount(0);
+          for (const auto &Hit : Result.Snapshot.Hits) {
+            const int Row = ScanTable->rowCount(); ScanTable->insertRow(Row);
+            const QStringList Values{AegisNT::KernelResearch::Hex(Hit.Address), AegisNT::KernelResearch::Hex(Hit.RegionBase),
+              QString("0x%1").arg(Hit.Protect, 0, 16), Hit.Type == MEM_PRIVATE ? "Private" : Hit.Type == MEM_IMAGE ? "Image" : "Mapped",
+              QString::fromLatin1(Hit.Bytes.toHex(' '))};
+            for (int C = 0; C < Values.size(); ++C) ScanTable->setItem(Row, C, new QTableWidgetItem(Values[C]));
           }
-          Pattern.push_back({static_cast<unsigned char>(Value), false});
-        }
-        bool AnyByte = false;
-        for (const PatternByte &Byte : Pattern)
-          if (!Byte.Wildcard)
-            AnyByte = true;
-        if (!AnyByte) {
-          ShowWarningNotice(Page, "Memory",
-                            "Pattern must contain at least one concrete byte.");
-          return;
-        }
-
-        ScanGo->setEnabled(false);
-        ScanStatus->setText("Scanning...");
-        QPointer<QWidget> Guard(Page);
-        std::thread(
-            [Guard, ProcessId, Pattern = std::move(Pattern), ScanGo,
-             ScanStatus, ScanTable] {
-              std::vector<PatternScanHit> Hits;
-              ULONG64 Scanned = 0;
-              ULONG Skipped = 0;
-              constexpr ULONG64 ScanLimit = 512ull << 20;
-              constexpr size_t MaxHits = 1000;
-              const HANDLE Handle = OpenProcess(
-                  PROCESS_VM_READ | PROCESS_QUERY_INFORMATION, FALSE,
-                  ProcessId);
-              if (Handle != INVALID_HANDLE_VALUE && Handle != nullptr) {
-                ULONG_PTR Region = 0;
-                MEMORY_BASIC_INFORMATION Mbi{};
-                while (VirtualQueryEx(Handle, (LPCVOID)Region, &Mbi,
-                                      sizeof(Mbi)) &&
-                       Hits.size() < MaxHits && Scanned < ScanLimit) {
-                  const ULONG_PTR RegionBase = (ULONG_PTR)Mbi.BaseAddress;
-                  const ULONG_PTR RegionSize = Mbi.RegionSize;
-                  if (Mbi.State == MEM_COMMIT && RegionSize > 0 &&
-                      MemoryProtectReadable(Mbi.Protect)) {
-                    constexpr ULONG ChunkSize = 1u << 20;
-                    ULONG_PTR Offset = 0;
-                    std::vector<unsigned char> Tail;
-                    while (Offset < RegionSize && Hits.size() < MaxHits &&
-                           Scanned < ScanLimit) {
-                      ULONG Take = ChunkSize;
-                      if (Offset + Take > RegionSize)
-                        Take = static_cast<ULONG>(RegionSize - Offset);
-                      std::vector<unsigned char> Buffer(Tail.size() + Take);
-                      if (!Tail.empty())
-                        memcpy(Buffer.data(), Tail.data(), Tail.size());
-                      SIZE_T ReadBytes = 0;
-                      if (!ReadProcessMemory(
-                              Handle,
-                              (LPCVOID)(RegionBase + Offset),
-                              Buffer.data() + Tail.size(), Take,
-                              &ReadBytes) ||
-                          ReadBytes == 0) {
-                        ++Skipped;
-                        break;
-                      }
-                      Buffer.resize(Tail.size() + ReadBytes);
-                      Scanned += ReadBytes;
-                      const ULONG_PTR BufferBase =
-                          RegionBase + Offset - Tail.size();
-                      size_t Position = 0;
-                      while (Hits.size() < MaxHits) {
-                        const size_t Found = MemoryPatternFind(
-                            Buffer.data() + Position, Buffer.size() - Position,
-                            Pattern);
-                        if (Found == static_cast<size_t>(-1))
-                          break;
-                        const size_t Match = Position + Found;
-                        PatternScanHit Hit;
-                        Hit.Address = BufferBase + Match;
-                        Hit.RegionBase = RegionBase;
-                        Hit.Protect = Mbi.Protect;
-                        Hit.Type = Mbi.Type;
-                        const size_t ContextStart =
-                            Match >= 8 ? Match - 8 : 0;
-                        const size_t ContextLength =
-                            std::min<size_t>(16, Buffer.size() - ContextStart);
-                        ZeroMemory(Hit.Context, sizeof(Hit.Context));
-                        memcpy(Hit.Context, Buffer.data() + ContextStart,
-                               ContextLength);
-                        Hits.push_back(Hit);
-                        Position = Match + 1;
-                        if (Position >= Buffer.size())
-                          break;
-                      }
-                      Tail.assign(Buffer.end() -
-                                      std::min<size_t>(Buffer.size(),
-                                                       Pattern.size() - 1),
-                                  Buffer.end());
-                      Offset += ReadBytes;
-                    }
-                  }
-                  Region = RegionBase + RegionSize;
-                  if (Region < RegionBase)  // wrapped past user space
-                    break;
-                }
-                CloseHandle(Handle);
-              }
-              QMetaObject::invokeMethod(
-                  qApp,
-                  [Guard, ProcessId, Hits, Scanned, Skipped, ScanGo,
-                   ScanStatus, ScanTable] {
-                    if (!Guard)
-                      return;
-                    ScanGo->setEnabled(true);
-                    ScanTable->setRowCount(0);
-                    for (const PatternScanHit &Hit : Hits) {
-                      const int Row = ScanTable->rowCount();
-                      ScanTable->insertRow(Row);
-                      QString Context;
-                      for (unsigned char Byte : Hit.Context)
-                        Context += QString("%1 ")
-                                       .arg(Byte, 2, 16, QLatin1Char('0'))
-                                       .toUpper();
-                      const QStringList Values{
-                          AegisNT::KernelResearch::Hex(Hit.Address),
-                          AegisNT::KernelResearch::Hex(Hit.RegionBase),
-                          QString("0x%1").arg(Hit.Protect, 8, 16,
-                                              QLatin1Char('0')).toUpper(),
-                          Hit.Type == MEM_PRIVATE
-                              ? "Private"
-                              : Hit.Type == MEM_MAPPED
-                                    ? "Mapped"
-                                    : Hit.Type == MEM_IMAGE ? "Image" : "-",
-                          Context.trimmed()};
-                      for (int Column = 0; Column < Values.size(); ++Column)
-                        ScanTable->setItem(Row, Column,
-                                           new QTableWidgetItem(Values[Column]));
-                    }
-                    ScanStatus->setText(
-                        QString("%1 hit(s), %2 MiB scanned, %3 unreadable "
-                                "region(s).")
-                            .arg(Hits.size())
-                            .arg(Scanned >> 20)
-                            .arg(Skipped));
-                  });
-            })
-            .detach();
+          ScanTable->setSortingEnabled(Sorting);
+          ScanStatus->setText(QString("%1 candidate(s), %2 bytes read, %3 unreadable. %4")
+              .arg(Result.Snapshot.Hits.size()).arg(Result.BytesRead).arg(Result.Unreadable)
+              .arg(Result.Truncated ? "Limit reached; results are partial." : "Refinement compares against this sample."));
+        });
       });
+    }); Dialog->open();
+  });
   QObject::connect(
       ScanTable, &QTableWidget::cellDoubleClicked, Page,
-      [ScanTable, Address, ReadButton](int Row, int) {
-        if (auto *Item = ScanTable->item(Row, 0)) {
-          Address->setText(Item->text());
-          ReadButton->click();
+      [ScanTable, ScanState, Editor, MemoryTabs, Page](int row, int) {
+        auto *item = ScanTable->item(row, 0);
+        quint64 address = 0;
+        if (!item || !AegisNT::MemoryRange::parseAddress(item->text(), address)) return;
+        if (!ScanState->Created || AegisNT::ProcessCreationTime(ScanState->Pid) != ScanState->Created) {
+          ShowWarningNotice(Page, "Memory", "Process exited or PID was reused.");
+          return;
         }
+        if (Editor->openHit(ScanState->Pid, address, ScanState->Width)) MemoryTabs->setCurrentIndex(0);
       });
 
   MemoryTabs->addTab("dump", "Dump", Fluent::IconType::SAVE);
@@ -414,23 +210,24 @@ QWidget *CreateMemoryPage() {
   MemoryPages->addWidget(DumpTab);
 
   const auto ModuleRecords = std::make_shared<std::vector<INVENTORY_RECORD>>();
-  const auto RefreshModules = [Page, ParsePidOnly, ModuleBox,
+  const auto RefreshModules = [Page, Editor, ParsePidOnly, ModuleBox,
                                RefreshModulesButton, ModuleRecords] {
     ULONG ProcessId = 0;
     if (!ParsePidOnly(ProcessId))
       return;
     RefreshModulesButton->setEnabled(false);
     QPointer<QWidget> Guard(Page);
-    std::thread([Guard, ProcessId, ModuleBox, RefreshModulesButton,
+    AegisNT::StartBackgroundWork([Guard, Editor, revision = Editor->revision(), ProcessId, ModuleBox, RefreshModulesButton,
                  ModuleRecords] {
       const auto Modules =
           AegisNT::KernelResearch::QueryAll(IOCTL_ENUM_MODULES, {}, ProcessId);
       QMetaObject::invokeMethod(
-          qApp, [Guard, Modules, ModuleBox, RefreshModulesButton,
+          qApp, [Guard, Editor, revision, Modules, ModuleBox, RefreshModulesButton,
                  ModuleRecords] {
             if (!Guard)
               return;
             RefreshModulesButton->setEnabled(true);
+            if (Editor->revision() != revision) return;
             ModuleBox->clear();
             *ModuleRecords = Modules;
             for (const INVENTORY_RECORD &Record : Modules) {
@@ -443,17 +240,17 @@ QWidget *CreateMemoryPage() {
             if (Modules.empty())
               ModuleBox->addItem("(no modules enumerated)");
           });
-    }).detach();
+    });
   };
   QObject::connect(RefreshModulesButton, &QPushButton::clicked, Page,
                    RefreshModules);
   QObject::connect(MemoryTabs, &TabBar::currentChanged, Page,
-                   [Page, RefreshModules](int Index) {
-                     if (Index == 4)
+                   [Editor, RefreshModules](int Index) {
+                     if (Index == 4 && !Editor->kernel())
                        RefreshModules();
                    });
 
-  const auto RunDump = [Page, ParsePidOnly, DumpFileEdit, DumpStatus](
+  const auto RunDump = [Page, Editor, ParsePidOnly, DumpFileEdit, DumpStatus](
                            ULONG_PTR Base, ULONG64 Size, const QString &Name) {
     ULONG ProcessId = 0;
     if (!ParsePidOnly(ProcessId))
@@ -464,7 +261,7 @@ QWidget *CreateMemoryPage() {
     }
     QString Path = DumpFileEdit->text().trimmed();
     if (Path.isEmpty()) {
-      QDir DumpDir(QCoreApplication::applicationDirPath());
+      QDir DumpDir(AegisRuntimeDirPath());
       DumpDir.mkpath("Data/Dumps");
       Path = DumpDir.filePath(QString("Data/Dumps/%1_%2.bin")
                                   .arg(Name.isEmpty() ? "range" : Name)
@@ -474,7 +271,7 @@ QWidget *CreateMemoryPage() {
                             .arg(Size)
                             .arg(AegisNT::KernelResearch::Hex(Base)));
     QPointer<QWidget> Guard(Page);
-    std::thread([Guard, ProcessId, Base, Size, Path, DumpStatus] {
+    AegisNT::StartBackgroundWork([Guard, Editor, revision = Editor->revision(), ProcessId, Base, Size, Path, DumpStatus] {
       QDir().mkpath(QFileInfo(Path).absolutePath());
       QFile Output(Path);
       ULONG64 Written = 0;
@@ -500,8 +297,8 @@ QWidget *CreateMemoryPage() {
         Output.close();
       }
       QMetaObject::invokeMethod(
-          qApp, [Guard, Path, Written, Size, LastError, DumpStatus] {
-            if (!Guard)
+          qApp, [Guard, Editor, revision, Path, Written, Size, LastError, DumpStatus] {
+            if (!Guard || Editor->revision() != revision)
               return;
             if (Written == 0) {
               DumpStatus->setText(
@@ -528,7 +325,7 @@ QWidget *CreateMemoryPage() {
             else
               ShowWarningNotice(Guard, "Memory", Message);
           });
-    }).detach();
+    });
   };
   QObject::connect(DumpBrowse, &QPushButton::clicked, Page,
                    [Page, DumpFileEdit] {
@@ -570,9 +367,7 @@ QWidget *CreateMemoryPage() {
   auto *PteRow = new QHBoxLayout;
   ConfigureToolbarLayout(PteRow);
   auto *WalkButton = MakeButton("Walk Page Tables", true);
-  auto *WalkStatus = new BodyLabel(
-      "Walks CR3 -> PML4E -> PDPTE -> PDE -> PTE for the address above "
-      "(PID 0 = System).");
+  auto *WalkStatus = new BodyLabel("Walks the page tables for the selected space and start address.");
   PteRow->addWidget(WalkButton);
   PteRow->addWidget(WalkStatus, 1);
   PteLayout->addLayout(PteRow);
@@ -588,32 +383,29 @@ QWidget *CreateMemoryPage() {
 
   QObject::connect(
       WalkButton, &QPushButton::clicked, Page,
-      [Page, Pid, Address, WalkButton, WalkStatus, WalkTable] {
-        bool PidOk = false, AddressOk = false;
-        const qulonglong PidValue = Pid->text().trimmed().toULongLong(&PidOk, 0);
-        const qulonglong AddressValue =
-            Address->text().trimmed().toULongLong(&AddressOk, 0);
-        if (!PidOk || PidValue > 0xFFFFFFFFull || !AddressOk ||
-            AddressValue == 0) {
-          ShowWarningNotice(Page, "Memory",
-                            "Enter a valid PID and address above.");
+      [Page, Editor, WalkButton, WalkStatus, WalkTable] {
+        quint32 PidValue = 0;
+        quint64 AddressValue = 0;
+        if ((!Editor->kernel() && !Editor->processId(PidValue)) || !Editor->startAddress(AddressValue)) {
+          ShowWarningNotice(Page, "Memory", "Enter a valid target and start address.");
           return;
         }
         WalkButton->setEnabled(false);
         WalkStatus->setText("Walking page tables...");
         QPointer<QWidget> Guard(Page);
-        std::thread([Guard, Pid = static_cast<ULONG>(PidValue), AddressValue,
+        AegisNT::StartBackgroundWork([Guard, Editor, revision = Editor->revision(), Pid = static_cast<ULONG>(PidValue), AddressValue,
                      WalkButton, WalkStatus, WalkTable] {
           std::vector<INVENTORY_RECORD> Records;
           INVENTORY_LIST_HEADER Header{};
           const bool Success =
               QueryPteWalk(Pid, AddressValue, Records, &Header);
           QMetaObject::invokeMethod(
-              qApp, [Guard, Success, Records, WalkButton, WalkStatus,
+              qApp, [Guard, Editor, revision, Success, Records, WalkButton, WalkStatus,
                      WalkTable] {
                 if (!Guard)
                   return;
                 WalkButton->setEnabled(true);
+                if (Editor->revision() != revision) return;
                 WalkTable->setRowCount(0);
                 if (!Success || Records.empty()) {
                   const QString Message =
@@ -640,7 +432,7 @@ QWidget *CreateMemoryPage() {
                 }
                 WalkStatus->setText(QString("%1 level(s) walked.").arg(Records.size()));
               });
-        }).detach();
+        });
       });
 
   MemoryTabs->addTab("region", "Region Ops", Fluent::IconType::EDIT);
@@ -792,138 +584,26 @@ QWidget *CreateMemoryPage() {
                    &QStackedWidget::setCurrentIndex);
   QObject::connect(MemoryPages, &QStackedWidget::currentChanged, MemoryTabs,
                    &TabBar::setCurrentIndex);
-  auto *WriteLayout = new QHBoxLayout;
-  ConfigureToolbarLayout(WriteLayout);
-  auto *Status = new BodyLabel("Ready");
-  auto *RollbackButton = MakeButton("Rollback Last");
-  auto *WriteButton = MakeButton("Write");
-  WriteLayout->addWidget(Status, 1);
-  WriteLayout->addWidget(RollbackButton);
-  WriteLayout->addWidget(WriteButton);
-  Layout->addLayout(WriteLayout);
-  auto LastTransaction =
-      std::make_shared<std::optional<AegisNT::KernelResearch::WriteTransaction>>();
-  RollbackButton->setEnabled(false);
-  const auto ParseTarget = [Page, Pid, Address](ULONG &ProcessId,
-                                                ULONG_PTR &TargetAddress) {
-    bool PidOk = false, AddressOk = false;
-    const qulonglong PidValue = Pid->text().trimmed().toULongLong(&PidOk, 0);
-    const qulonglong AddressValue =
-        Address->text().trimmed().toULongLong(&AddressOk, 0);
-    if (!PidOk || PidValue > std::numeric_limits<ULONG>::max() || !AddressOk ||
-        AddressValue == 0) {
-      ShowWarningNotice(
-          Page, "Memory",
-          "Enter a valid PID and address. PID 0 means kernel mode.");
-      return false;
-    }
-    ProcessId = static_cast<ULONG>(PidValue);
-    TargetAddress = static_cast<ULONG_PTR>(AddressValue);
-    return true;
-  };
-  // PID 0 时走专用内核读写 IOCTL(0x83C/0x83D,支持 MDL/CR0/直写方式),
-  // 否则保持普通进程内存读写�?
-  const auto ReadTarget = [MethodBox](ULONG ProcessId, ULONG_PTR Address,
-                                      void *Buffer, ULONG Size,
-                                      ULONG *BytesRead) {
-    if (ProcessId == 0)
-      return KernelReadMemory(Address, Buffer, Size, BytesRead,
-                              static_cast<KRNL_MEMRW_METHOD>(
-                                  MethodBox->currentIndex()));
-    return ReadMemory(ProcessId, Address, Buffer, Size, BytesRead);
-  };
-  const auto WriteTarget = [MethodBox](ULONG ProcessId, ULONG_PTR Address,
-                                       void *Buffer, ULONG Size) {
-    if (ProcessId == 0)
-      return KernelWriteMemory(Address, Buffer, Size,
-                               static_cast<KRNL_MEMRW_METHOD>(
-                                   MethodBox->currentIndex()));
-    return WriteMemory(ProcessId, Address, Buffer, Size);
-  };
-  QObject::connect(
-      ReadButton, &QPushButton::clicked, Page,
-      [Page, ReadSize, HexView, AsciiView, Status, ParseTarget, ReadTarget] {
-        ULONG ProcessId = 0;
-        ULONG_PTR TargetAddress = 0;
-        if (!ParseTarget(ProcessId, TargetAddress))
-          return;
-        bool SizeOk = false;
-        const uint Size = ReadSize->text().trimmed().toUInt(&SizeOk, 0);
-        if (!SizeOk || Size == 0 || Size > 4096) {
-          ShowWarningNotice(Page, "Memory",
-                            "Read size must be between 1 and 4096.");
-          return;
-        }
-        std::vector<unsigned char> Buffer(Size);
-        ULONG BytesRead = 0;
-        if (!ReadTarget(ProcessId, TargetAddress, Buffer.data(), Size,
-                        &BytesRead)) {
-          const QString Message =
-              QString("Read failed (error %1)").arg(G_LastAegisCoreError);
-          Status->setText(Message);
-          ShowErrorNotice(Page, "Memory", Message);
-          return;
-        }
-        Buffer.resize(std::min<size_t>(BytesRead, Buffer.size()));
-        QString HexOutput;
-        QString AsciiOutput;
-        for (size_t Offset = 0; Offset < Buffer.size(); Offset += 16) {
-          QString HexLine =
-              QString("%1  ")
-                  .arg(TargetAddress + Offset, sizeof(ULONG_PTR) * 2, 16,
-                       QLatin1Char('0'))
-                  .toUpper();
-          QString AsciiLine =
-              QString("%1  ")
-                  .arg(TargetAddress + Offset, sizeof(ULONG_PTR) * 2, 16,
-                       QLatin1Char('0'))
-                  .toUpper();
-          for (size_t Index = 0; Index < 16; ++Index) {
-            if (Offset + Index < Buffer.size()) {
-              const unsigned char Value = Buffer[Offset + Index];
-              HexLine +=
-                  QString("%1 ").arg(Value, 2, 16, QLatin1Char('0')).toUpper();
-              AsciiLine += std::isprint(static_cast<int>(Value)) ? QChar(Value)
-                                                                 : QChar('.');
-            } else {
-              HexLine += "   ";
-            }
-            if (Index == 7)
-              HexLine += ' ';
-          }
-          HexOutput += HexLine.trimmed() + '\n';
-          AsciiOutput += AsciiLine + '\n';
-        }
-        HexView->setPlainText(HexOutput.trimmed());
-        AsciiView->setPlainText(AsciiOutput.trimmed());
-        const QString Message = QString("Read %1 byte(s).").arg(Buffer.size());
-        Status->setText(Message);
-        ShowSuccessNotice(Page, "Memory", Message);
-      });
   QObject::connect(
       ScanButton, &QPushButton::clicked, Page,
-      [Page, Pid, ScanButton, SuspectTable, SuspectStatus] {
-        bool Ok = false;
-        const qulonglong PidValue = Pid->text().trimmed().toULongLong(&Ok);
-        if (!Ok || PidValue == 0 || PidValue > 0xFFFFFFFFull) {
-          ShowWarningNotice(Page, "Memory",
-                            "Enter a valid target process ID for the scan.");
-          return;
-        }
+      [Page, Editor, ParsePidOnly, ScanButton, SuspectTable, SuspectStatus] {
+        ULONG PidValue = 0;
+        if (!ParsePidOnly(PidValue)) return;
         ScanButton->setEnabled(false);
         SuspectStatus->setText("Scanning...");
         QPointer<QWidget> Guard(Page);
-        std::thread([Guard, PidValue, ScanButton, SuspectTable, SuspectStatus] {
+        AegisNT::StartBackgroundWork([Guard, Editor, revision = Editor->revision(), PidValue, ScanButton, SuspectTable, SuspectStatus] {
           SUSPECT_MEMORY_OUTPUT Output{};
           const bool Success = SuspiciousMemoryScan(
               static_cast<ULONG>(PidValue), &Output);
           QMetaObject::invokeMethod(
               qApp,
-              [Guard, PidValue, ScanButton, SuspectTable, SuspectStatus,
+              [Guard, Editor, revision, PidValue, ScanButton, SuspectTable, SuspectStatus,
                Success, Output]() {
                 if (!Guard)
                   return;
                 ScanButton->setEnabled(true);
+                if (Editor->revision() != revision) return;
                 SuspectTable->setRowCount(0);
                 if (!Success) {
                   const QString Message =
@@ -977,148 +657,19 @@ QWidget *CreateMemoryPage() {
                         .arg(Output.TotalCount);
                 SuspectStatus->setText(Message);
               });
-        }).detach();
+        });
       });
-  QObject::connect(
-      WriteButton, &QPushButton::clicked, Page,
-      [Page, HexView, Status, ParseTarget, LastTransaction, RollbackButton,
-       ReadTarget, WriteTarget] {
-        ULONG ProcessId = 0;
-        ULONG_PTR TargetAddress = 0;
-        if (!ParseTarget(ProcessId, TargetAddress))
-          return;
-        QString Text = HexView->toPlainText();
-        Text.replace(',', ' ')
-            .replace(';', ' ')
-            .replace('\n', ' ')
-            .replace('\t', ' ')
-            .replace('\r', ' ');
-        QRegularExpression AddressPrefix("(?i)\\b[0-9a-f]+\\s{2,}");
-        Text.replace(AddressPrefix, "");
-        const QStringList Tokens = Text.split(' ', Qt::SkipEmptyParts);
-        if (Tokens.isEmpty() || Tokens.size() > 4096) {
-          ShowWarningNotice(Page, "Memory",
-                            "Enter between 1 and 4096 hexadecimal bytes.");
-          return;
-        }
-        std::vector<unsigned char> Bytes;
-        Bytes.reserve(Tokens.size());
-        for (QString Token : Tokens) {
-          if (Token.startsWith("0x", Qt::CaseInsensitive))
-            Token.remove(0, 2);
-          bool Ok = false;
-          const uint Value = Token.toUInt(&Ok, 16);
-          if (!Ok || Token.size() > 2 || Value > 0xFF) {
-            ShowWarningNotice(Page, "Memory", "Invalid hex byte: " + Token);
-            return;
-          }
-          Bytes.push_back(static_cast<unsigned char>(Value));
-        }
-        std::vector<unsigned char> Before(Bytes.size());
-        ULONG BeforeRead = 0;
-        if (!ReadTarget(ProcessId, TargetAddress, Before.data(),
-                        static_cast<ULONG>(Before.size()), &BeforeRead) ||
-            BeforeRead != Before.size()) {
-          ShowErrorNotice(Page, "Memory", "Pre-write read failed; no write was attempted.");
-          return;
-        }
-        Before.resize(BeforeRead);
-        const auto Modules = ProcessId == 0
-            ? AegisNT::KernelResearch::QueryAll(IOCTL_ENUM_KERNEL_MODULES)
-            : std::vector<INVENTORY_RECORD>{};
-        const auto Owner = AegisNT::KernelResearch::ResolveAddress(TargetAddress, Modules);
-        QStringList Diff;
-        for (size_t I = 0; I < Bytes.size(); ++I) {
-          if (Before[I] != Bytes[I])
-            Diff << QString("+0x%1: %2 -> %3")
-                        .arg(I, 0, 16).arg(Before[I], 2, 16, QLatin1Char('0'))
-                        .arg(Bytes[I], 2, 16, QLatin1Char('0')).toUpper();
-          if (Diff.size() == 16) { Diff << "..."; break; }
-        }
-        if (Diff.isEmpty()) {
-          ShowWarningNotice(Page, "Memory", "The staged bytes are identical to memory.");
-          return;
-        }
-        Status->setText(QString("Applying %1 staged change(s) at %2 (%3).")
-                            .arg(Diff.size())
-                            .arg(AegisNT::KernelResearch::Hex(TargetAddress))
-                            .arg(Owner.Module.isEmpty() ? "unresolved" : Owner.Module));
-        if (!WriteTarget(ProcessId, TargetAddress, Bytes.data(),
-                         static_cast<ULONG>(Bytes.size()))) {
-          const QString Message =
-              QString("Write failed (error %1)").arg(G_LastAegisCoreError);
-          Status->setText(Message);
-          ShowErrorNotice(Page, "Memory", Message);
-        } else {
-          std::vector<unsigned char> Verify(Bytes.size());
-          ULONG VerifiedRead = 0;
-          const bool Verified =
-              ReadTarget(ProcessId, TargetAddress, Verify.data(),
-                         static_cast<ULONG>(Verify.size()), &VerifiedRead) &&
-              VerifiedRead == Bytes.size() && Verify == Bytes;
-          if (!Verified) {
-            const bool Restored =
-                WriteTarget(ProcessId, TargetAddress, Before.data(),
-                            static_cast<ULONG>(Before.size()));
-            const QString Message = QString("Write verification failed; automatic restore %1.")
-                                        .arg(Restored ? "succeeded" : "failed");
-            Status->setText(Message); ShowErrorNotice(Page, "Memory", Message); return;
-          }
-          AegisNT::KernelResearch::WriteTransaction Tx;
-          Tx.Id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-          Tx.CreatedUtc = QDateTime::currentDateTimeUtc(); Tx.Address = TargetAddress;
-          Tx.Before = QByteArray(reinterpret_cast<const char *>(Before.data()), Before.size());
-          Tx.After = QByteArray(reinterpret_cast<const char *>(Bytes.data()), Bytes.size());
-          Tx.Owner = Owner; Tx.Verified = true;
-          *LastTransaction = Tx; RollbackButton->setEnabled(true);
-          QDir AuditDir(QCoreApplication::applicationDirPath());
-          AuditDir.mkpath("Data/Audit");
-          QFile Audit(AuditDir.filePath("Data/Audit/kernel-write-" +
-              QDate::currentDate().toString("yyyyMMdd") + ".jsonl"));
-          if (Audit.open(QIODevice::WriteOnly | QIODevice::Append)) {
-            const QJsonObject Record{{"id", Tx.Id}, {"createdUtc", Tx.CreatedUtc.toString(Qt::ISODate)},
-              {"address", AegisNT::KernelResearch::Hex(Tx.Address)},
-              {"size", static_cast<int>(Bytes.size())}, {"verified", true},
-              {"owner", AegisNT::KernelResearch::AddressJson(Tx.Owner)}};
-            const QByteArray AuditLine =
-                QJsonDocument(Record).toJson(QJsonDocument::Compact) + '\n';
-            if (Audit.write(AuditLine) != AuditLine.size())
-              AppendConsoleOutput("[WARN] Memory: Kernel write succeeded, but "
-                                  "the audit record could not be written: " +
-                                  Audit.errorString() + "\n");
-          } else
-            AppendConsoleOutput("[WARN] Memory: Kernel write succeeded, but "
-                                "the audit log could not be opened: " +
-                                Audit.errorString() + "\n");
-          const QString Message = QString("Wrote and verified %1 byte(s). Transaction %2")
-                                      .arg(Bytes.size()).arg(Tx.Id.left(8));
-          Status->setText(Message);
-          ShowSuccessNotice(Page, "Memory", Message);
-        }
-      });
-  QObject::connect(RollbackButton, &QPushButton::clicked, Page,
-      [Page, Status, ParseTarget, LastTransaction, RollbackButton, ReadTarget,
-       WriteTarget] {
-        if (!LastTransaction->has_value()) return;
-        ULONG ProcessId = 0; ULONG_PTR TargetAddress = 0;
-        if (!ParseTarget(ProcessId, TargetAddress)) return;
-        auto &Tx = LastTransaction->value();
-        if (TargetAddress != Tx.Address) {
-          ShowWarningNotice(Page, "Memory", "Current address does not match the last transaction."); return;
-        }
-        std::vector<unsigned char> Current(Tx.After.size()); ULONG Read = 0;
-        if (!ReadTarget(ProcessId, Tx.Address, Current.data(), static_cast<ULONG>(Current.size()), &Read) ||
-            QByteArray(reinterpret_cast<const char *>(Current.data()), Read) != Tx.After) {
-          ShowWarningNotice(Page, "Memory", "Memory changed after the transaction; rollback refused."); return;
-        }
-        QByteArray RestoreBytes = Tx.Before;
-        if (!WriteTarget(ProcessId, Tx.Address, RestoreBytes.data(), static_cast<ULONG>(RestoreBytes.size()))) {
-          ShowErrorNotice(Page, "Memory", "Rollback write failed."); return;
-        }
-        Tx.RolledBack = true; RollbackButton->setEnabled(false);
-        Status->setText("Last transaction rolled back and verified on next read.");
-        ShowSuccessNotice(Page, "Memory", "Last write transaction rolled back.");
-      });
+  Editor->onTargetChanged = [=] {
+    for (QWidget *tab : {SuspectPage, ScanTab, DumpTab, OpsTab})
+      tab->setEnabled(!Editor->kernel());
+    ModuleRecords->clear(); ModuleBox->clear();
+    WalkTable->setRowCount(0); SuspectTable->setRowCount(0);
+    WalkStatus->clear(); SuspectStatus->clear(); DumpStatus->clear();
+    quint32 pid = 0;
+    if (!Editor->processId(pid) || pid != ScanState->Pid) {
+      *ScanState = {}; ScanTable->setRowCount(0); ScanStatus->clear();
+    }
+  };
   QObject::connect(MemoryTabs, &TabBar::currentChanged, Page,
       [PhysicalTable](int Index) {
         if (Index != 1) return;

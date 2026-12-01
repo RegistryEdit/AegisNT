@@ -49,15 +49,7 @@ static QString DecryptPassword(const QString &Encrypted) {
 }
 
 static QString AuthServerAddress() {
-  QString Address =
-      ConfigurationValue("LicenseServer", "Address", "http://localhost:8888")
-          .toString()
-          .trimmed();
-  while (Address.endsWith('/'))
-    Address.chop(1);
-  if (Address.isEmpty())
-    Address = "http://localhost:8888";
-  return Address;
+  return AegisNT::ServerEndpoints::LicenseAddress();
 }
 
 // 登出:清空内存会话,并删除本机保存的全部凭证(记住的密码、Remember Me /
@@ -79,16 +71,21 @@ static void HandleLogout() {
   Account.UserName.clear();
   Account.Title.clear();
   Account.UserType = 0;
+    Account.Premium = false;
   Account.Token.clear();
   AegisNT::NotifyAccountSessionChanged();
 }
 
 // 登录成功:校验服务器返回的 data,写入内存会话并持久化
 // Token / LastLoginTime / Remember Me 凭证 / Auto Login 标记。
+// PersistCredentials=false 用于注入凭据路径:会话字段照常写入,但跳过
+// Password/SaveCredentials/AutoLogin 持久化(凭据来自外部注入器,不该在
+// 本机落地,也避免跨上下文 DPAPI 解密失败)。
 
 static void HandleLoginSuccess(QWidget *NoticeParent, const QJsonObject &Data,
                                const QString &Username, const QString &Password,
-                               bool RememberMe, bool AutoLogin) {
+                               bool RememberMe, bool AutoLogin,
+                               bool PersistCredentials = true) {
   const QString CleanUsername = Username.trimmed();
   const QString Title = Data["Title"].toString();
   const int UserType = Data["UserType"].toInt(-1);
@@ -114,20 +111,26 @@ static void HandleLoginSuccess(QWidget *NoticeParent, const QJsonObject &Data,
   Account.UserName = CleanUsername;
   Account.Title = Title;
   Account.UserType = UserType;
+    Account.Premium = Data.value("Edition").toString() == "premium";
   Account.Token = Token;
   AegisNT::NotifyAccountSessionChanged();
   SetConfigurationValue("Account", "LastLoginTime",
                         QDateTime::currentDateTime().toString(
                             "yyyy-MM-dd HH:mm:ss"));
 
-  if (RememberMe) {
+  if (!PersistCredentials) {
+    SetConfigurationValue("Account", "SaveCredentials", false);
+    SetConfigurationValue("Account", "Password", "");
+    SetConfigurationValue("Account", "AutoLogin", false);
+  } else if (RememberMe) {
     SetConfigurationValue("Account", "SaveCredentials", true);
     SetConfigurationValue("Account", "Password", EncryptPassword(Password));
+    SetConfigurationValue("Account", "AutoLogin", AutoLogin);
   } else {
     SetConfigurationValue("Account", "SaveCredentials", false);
     SetConfigurationValue("Account", "Password", "");
+    SetConfigurationValue("Account", "AutoLogin", AutoLogin);
   }
-  SetConfigurationValue("Account", "AutoLogin", AutoLogin);
 
   if (NoticeParent)
     ShowSuccessNotice(NoticeParent, "Account",

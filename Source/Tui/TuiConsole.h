@@ -17,7 +17,7 @@
 
 namespace AegisNT::Tui {
 
-// Legacy embedding helper; the GUI startup path no longer needs a console.
+// 旧版嵌入辅助函数；GUI 启动路径已不再需要控制台。
 bool AttachConsoleForGui();
 
 // 默认不 AttachConsole 到父 shell，GUI 子系统程序的父 shell 不一定等待，
@@ -45,13 +45,13 @@ void WriteConsoleText(const char *Data, size_t Size);
 
 // 写入一行并按需换行（便捷重载）。
 void WriteConsoleLine(const std::string &Text);
-void WriteConsoleFeedback(const std::string &Text); // UI progress, never a pipe's search data.
+void WriteConsoleFeedback(const std::string &Text); // 界面进度，绝非管道的搜索数据。
 
 // 我们持有的 CONOUT$ 写句柄（无效值表示未绑定）。
 HANDLE ConsoleWriteHandle();
 
-// Main-thread display capture for in-process `command | find text` pipelines.
-// RAII restores the writer on every early return; never used for input forms.
+// 为进程内 `command | find text` 管道在主线程捕获显示输出。
+// RAII 保证每条提前返回路径都恢复写入器；绝不用于输入表单。
 class ConsoleOutputCapture {
 public:
   ConsoleOutputCapture();
@@ -89,17 +89,17 @@ enum class AnsiColor {
   Gray
 };
 
-// Runtime color capability selected once the console handles are attached.
-// None keeps transcripts and NO_COLOR output plain; Ansi16 is also used by
-// classic conhost when VT sequences are unavailable; TrueColor is used by
-// Windows Terminal/ConPTY and other hosts advertising 24-bit color.
+// 附加控制台句柄后选择运行时颜色能力。
+// None 使记录文本和 NO_COLOR 输出保持纯文本；经典 conhost
+// 在 VT 序列不可用时也使用 Ansi16；Windows Terminal/ConPTY
+// 以及其他声明支持 24 位颜色的宿主使用 TrueColor。
 TerminalColorMode GetTerminalColorMode();
 bool TerminalTrueColorEnabled();
 
 // ANSI 是否可用：NO_COLOR 非空，或本进程输出句柄没有启用
 // ENABLE_VIRTUAL_TERMINAL_PROCESSING 时返回 false。
 bool AnsiEnabled();
-bool ConsoleVtEnabled(); // Capability independent of NO_COLOR.
+bool ConsoleVtEnabled(); // 独立于 NO_COLOR 的功能支持情况。
 
 // 关闭颜色时原样返回 Text；否则包一层 SGR 序列。
 std::string AnsiColorize(const std::string &Text, AnsiColor Color,
@@ -118,8 +118,8 @@ struct ConsoleLineOptions {
   std::function<std::string()> PromptFactory;
   std::vector<std::string> *History = nullptr;
   std::vector<std::string> Completions;
-  // PageUp/PageDown at an empty prompt submit prev-page/next-page (shell
-  // only; form/password reads keep them inert).
+  // 提示符输入为空时，PageUp/PageDown 提交 prev-page/next-page（仅限 shell；
+  // 读取表单/密码时这些按键无效）。
   bool ControlPaging = false;
 };
 
@@ -128,9 +128,9 @@ bool ReadConsoleLine(const char *Prompt, bool Echo, std::string &Line,
 bool ConsoleInputEnded();
 void InterruptConsoleRead();
 void ResetConsoleReadInterrupt();
-// Wipes only the visible viewport; scrollback stays for selection/copy.
+// 仅清空可见视口；保留滚动历史以供选择和复制。
 void ClearConsoleScreen();
-// Wipes the whole buffer including scrollback (explicit `cls`).
+// 清空整个缓冲区，包括滚动历史（显式执行 `cls`）。
 void ClearConsoleBuffer();
 
-} // namespace AegisNT::Tui
+} // 命名空间 AegisNT::Tui

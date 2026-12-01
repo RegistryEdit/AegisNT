@@ -326,7 +326,7 @@ inline constexpr auto TmEnRights = std::to_array<Entry>({
     {ENLISTMENT_SUPERIOR_RIGHTS, "ENLISTMENT_SUPERIOR_RIGHTS"},
 });
 
-} // namespace Detail
+} // 命名空间 Detail
 
 // 规范键：去 "Type " 前缀与命名空间路径后，把已知别名折叠到表键。
 // 未识别的类型原样返回，其专属权限段为空。
@@ -454,4 +454,4 @@ inline QString FormatDisplay(const QString &TypeName, quint32 Mask) {
   return Decoded.isEmpty() ? Raw : Raw + " | " + Decoded;
 }
 
-} // namespace HandleAccessData
+} // 命名空间 HandleAccessData

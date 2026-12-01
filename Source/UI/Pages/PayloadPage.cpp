@@ -474,9 +474,9 @@ QWidget *CreatePayloadPage() {
         Editor->setCurrentText(InitialValue);
         QObject::connect(
             Editor, &ComboBox::currentTextChanged, Editor,
-            [Path, OptionName, SetPayloadOption](const QString &Value) {
+            [Path, OptionName, SetPayloadOption, Editor](const QString &) {
               if (ModuleEntry *Module = FindDllModule(Path))
-                SetPayloadOption(Module, {OptionName}, Value);
+                SetPayloadOption(Module, {OptionName}, CanonicalComboText(Editor));
             });
         Parameters->setCellWidget(Row, 2, Editor);
       } else if (dynamic_cast<OptBool *>(OptionPointer.get())) {
@@ -487,9 +487,9 @@ QWidget *CreatePayloadPage() {
                                                                     : "true");
         QObject::connect(
             Editor, &ComboBox::currentTextChanged, Editor,
-            [Path, OptionName, SetPayloadOption](const QString &Value) {
+            [Path, OptionName, SetPayloadOption, Editor](const QString &) {
               if (ModuleEntry *Module = FindDllModule(Path))
-                SetPayloadOption(Module, {OptionName}, Value);
+                SetPayloadOption(Module, {OptionName}, CanonicalComboText(Editor));
             });
         Parameters->setCellWidget(Row, 2, Editor);
       } else {
@@ -546,10 +546,13 @@ QWidget *CreatePayloadPage() {
               "Wait for the running module to finish before refreshing.");
           return;
         }
-        ScanRuntimeModules();
-        PopulateModules();
-        UpdateInformation();
-        ShowSuccessNotice(Page, "Payload", "Payload module list refreshed.");
+        Page->setEnabled(false);
+        RequestRuntimeModuleScan(Page, [Page, PopulateModules, UpdateInformation] {
+          Page->setEnabled(true);
+          PopulateModules();
+          UpdateInformation();
+          ShowSuccessNotice(Page, "Payload", "Payload module list refreshed.");
+        }, true);
       });
   QObject::connect(Browse, &QPushButton::clicked, Page, [Page, OutputPath] {
     const QString Path = FluentFileDialog::getSaveFileName(
@@ -758,7 +761,11 @@ QWidget *CreatePayloadPage() {
       });
   StateTimer->start(150);
 
-  PopulateModules();
-  UpdateInformation();
+  Page->setEnabled(false);
+  RequestRuntimeModuleScan(Page, [Page, PopulateModules, UpdateInformation] {
+    Page->setEnabled(true);
+    PopulateModules();
+    UpdateInformation();
+  });
   return Page;
 }

@@ -1,4 +1,4 @@
-#include "AegisCoreClient.h"
+﻿#include "AegisCoreClient.h"
 #include "AegisCoreCall.h"
 #include <limits>
 
@@ -40,7 +40,7 @@ bool ValidMemoryRange(ULONG64 Address, SIZE_T Size) {
 bool AegisCoreClient::OpenDeviceLocked() {
     if (m_deviceHandle == INVALID_HANDLE_VALUE) {
         m_deviceHandle = CreateFileW(L"\\\\.\\AegisCore", GENERIC_READ | GENERIC_WRITE,
-                                     0, nullptr, OPEN_EXISTING,
+                                     FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
                                      FILE_ATTRIBUTE_NORMAL, nullptr);
         if (m_deviceHandle == INVALID_HANDLE_VALUE)
             return Fail(::GetLastError());
@@ -77,7 +77,7 @@ bool AegisCoreClient::DeviceIoControl(DWORD Code, void *Input, DWORD InputSize,
     const BOOL Success = ::DeviceIoControl(m_deviceHandle, Code, Input, InputSize,
                                          Output, OutputSize, &Returned, nullptr);
     const DWORD Error = Success ? ERROR_SUCCESS : ::GetLastError();
-    // The legacy adapter also opens exclusively; do not retain a competing handle.
+    // 旧适配器也以独占方式打开；不要保留与之竞争的句柄。
     ::CloseHandle(m_deviceHandle);
     m_deviceHandle = INVALID_HANDLE_VALUE;
     if (!Success) return Fail(Error);
@@ -322,7 +322,7 @@ bool AegisCoreClient::ProtectMemory(DWORD Pid, ULONG64 Address, SIZE_T Size, DWO
     return Succeed();
 }
 
-// Security-sensitive kernel mutation and injection controls are not enabled here.
+// 此处未启用安全敏感的内核修改和注入控制。
 bool AegisCoreClient::ReadKernelMemory(ULONG64, void *, SIZE_T) { return Fail(ERROR_NOT_SUPPORTED); }
 bool AegisCoreClient::WriteKernelMemory(ULONG64, const void *, SIZE_T) { return Fail(ERROR_NOT_SUPPORTED); }
 bool AegisCoreClient::EnumDrivers(void *Output, DWORD Size, DWORD *Returned) {
@@ -376,7 +376,7 @@ bool AegisCoreClient::UnprotectWindow(HWND Window) {
 }
 bool AegisCoreClient::WindowOperation(HWND Window, int Operation) {
     if (!::IsWindow(Window)) return Fail(ERROR_INVALID_WINDOW_HANDLE);
-    // This interface has no arguments for title, position or size changes.
+    // 此接口不提供用于修改标题、位置或大小的参数。
     BOOL Success = FALSE;
     switch (Operation) {
     case 0: Success = ::PostMessageW(Window, WM_CLOSE, 0, 0); break;
@@ -442,4 +442,4 @@ bool AegisCoreClient::QueryCapabilities(ULONG64 *Capabilities) {
     return true;
 }
 
-} // namespace AegisNT
+} // 命名空间 AegisNT

@@ -1,8 +1,8 @@
-"""Compile the production capture/decoder functions and exercise mixed CRT/Qt I/O.
+"""编译实际捕获/解码函数，并测试混合 CRT/Qt 输入输出。
 
-The .inc files belong to the application's unity translation unit. Extract only
-the actual capture and decoder definitions so this regression runs without GUI
-widgets, account configuration, modules, or drivers.
+.inc 文件属于应用程序的统一编译单元。仅提取
+实际捕获和解码定义，使此回归测试无需 GUI
+控件、账户配置、模块或驱动即可运行。
 """
 from pathlib import Path
 import subprocess

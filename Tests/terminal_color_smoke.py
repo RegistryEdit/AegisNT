@@ -1,8 +1,8 @@
-"""Semantic color integration and real terminal screenshots (sequential).
+"""语义颜色集成测试和真实终端截图（顺序执行）。
 
---windows-terminal additionally launches one dedicated Windows Terminal window
-with a waited PowerShell parent, then closes only that test session. Uses local
-console input records, never global keystrokes or a user's existing terminal.
+--windows-terminal 会额外启动一个专用 Windows Terminal 窗口，
+由等待其结束的 PowerShell 父进程管理，随后仅关闭该测试会话。使用本地
+控制台输入记录，绝不使用全局按键或用户已有的终端。
 """
 import ctypes as C
 from ctypes import wintypes as W
@@ -57,7 +57,7 @@ def native():
     try:
         until(t,lambda s:PROMPT.search(s)); resize(t,120,34)
         original=W.DWORD(); K.GetConsoleMode(t.output,C.byref(original))
-        # Force the real non-VT production writer, regardless of host default.
+        # 无论宿主默认设置如何，都强制使用真实的非 VT 写入器。
         assert K.SetConsoleMode(t.output,original.value & ~4)
         t.key(0x4c,'\x0c',8); until(t,lambda s:s.rstrip().endswith('+- >'))
         command(t,'use File'); command(t,'cd "'+str(fixture)+'"')
@@ -67,7 +67,7 @@ def native():
         results.append('non-VT Win32 exact directory/executable/code/image/config/body attributes')
         command(t,'show | grep "module"')
         check_color(t,'amber-',14); check_color(t,'module',14)
-        # Distinguish search yellow from blue file base, then ensure restoration.
+        # 区分搜索黄色与文件基础蓝色，然后确认颜色恢复。
         command(t,'show | grep "code"'); check_color(t,'blue-',9); check_color(t,'code',14); check_color(t,'.cpp',9)
         results.append('pipeline keyword overlays file color and restores extension; row identity retained')
         command(t,'filter code'); check_color(t,'blue-',9); check_color(t,'code',14)

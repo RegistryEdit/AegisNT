@@ -387,7 +387,8 @@ private:
     Layout->addLayout(ButtonLayout);
 
     QObject::connect(ModeCombo, &ComboBox::currentTextChanged, Dialog,
-                     [BypassSignatureCheck](const QString &Text) {
+                     [ModeCombo, BypassSignatureCheck](const QString &) {
+                       const QString Text = CanonicalComboText(ModeCombo);
                        const bool KernelModeSelected = Text == "KernelMode";
                        BypassSignatureCheck->setEnabled(KernelModeSelected);
                        if (!KernelModeSelected)
@@ -477,7 +478,7 @@ private:
               ServiceEdit->text().trimmed().toStdWString();
           const bool BypassSignatureVerification =
               BypassSignatureCheck->isChecked();
-          const bool UseKernelMode = ModeCombo->currentText() == "KernelMode";
+          const bool UseKernelMode = CanonicalComboText(ModeCombo) == "KernelMode";
           if (Path.empty() || Name.empty()) {
             ShowWarningNotice(Dialog, "Driver",
                               "Enter a service name and driver path.");
@@ -602,7 +603,7 @@ private:
     ApplyDialogTheme(Dialog);
     Dialog->show();
     QPointer<QDialog> SafeDialog(Dialog);
-    std::thread([SafeDialog, Name, Overview, Dispatch, FastIo, Devices, Loading] {
+    AegisNT::StartBackgroundWork([SafeDialog, Name, Overview, Dispatch, FastIo, Devices, Loading] {
       std::vector<INVENTORY_RECORD> Records;
       INVENTORY_LIST_HEADER Header{};
       // 服务名与驱动对象名不一定一致：依次尝试常见写法；
@@ -685,7 +686,7 @@ private:
                                             : "No Fast I/O callbacks"});
           },
           Qt::QueuedConnection);
-    }).detach();
+    });
   }
 
   static QString StateName(DWORD State) {
@@ -750,7 +751,7 @@ private:
             DriverDecorationCache);
     auto TrustCachePtr =
         std::make_shared<QHash<QString, UserFileTrustInfo>>(DriverTrustCache);
-    std::thread([SafeThis, ShowResult, DecorationCachePtr, TrustCachePtr] {
+    AegisNT::StartBackgroundWork([SafeThis, ShowResult, DecorationCachePtr, TrustCachePtr] {
       DriverRefreshResult Result;
       DRIVER_ENUM_HEADER Header{};
       std::vector<DRIVER_ENUM_ENTRY> Entries;
@@ -935,7 +936,7 @@ private:
                                     .arg(SafeThis->Rows.size()));
           },
           Qt::QueuedConnection);
-    }).detach();
+    });
   }
   void Populate() {
     BeginDriverTableUpdate();

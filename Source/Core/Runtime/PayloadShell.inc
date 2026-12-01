@@ -59,6 +59,25 @@ StandardIoCaptureState &StandardIoCapture() {
 void StartStandardIoCapture() {
   static std::once_flag Once;
   std::call_once(Once, [] {
+    // DLL 形态注入到自带真实控制台的宿主（控制台子系统进程）时跳过捕获：
+    // 对真实控制台句柄做 _dup/_dup2 重定向会触发 CRT 非法参数 abort
+    // （FAST_FAIL 0xC0000409），而控制台宿主本来就能直接看到自己的输出。
+    // GUI 宿主（含 explorer.exe）没有标准句柄，仍走下方正常捕获路径。
+    const auto HostOwnsRealConsole = [] {
+      const auto IsCharHandle = [](DWORD StdHandleId) {
+        HANDLE Handle = GetStdHandle(StdHandleId);
+        if (!Handle || Handle == INVALID_HANDLE_VALUE)
+          return false;
+        return GetFileType(Handle) == FILE_TYPE_CHAR;
+      };
+      return IsCharHandle(STD_OUTPUT_HANDLE) || IsCharHandle(STD_ERROR_HANDLE);
+    };
+    if (HostOwnsRealConsole()) {
+      AppendConsoleOutput(
+          "[i] Host owns a real console; C runtime output capture skipped.\n");
+      return;
+    }
+
     const auto EnsureCrtStream = [](FILE *Stream) {
       if (_fileno(Stream) >= 0)
         return true;
@@ -125,11 +144,11 @@ void StartStandardIoCapture() {
     _close(WriteDescriptor);
     setvbuf(stdout, nullptr, _IONBF, 0);
     setvbuf(stderr, nullptr, _IONBF, 0);
-    // Both printf and wprintf share these streams (including Qt/library logs).
-    // _O_U8TEXT rejects narrow writes with FAST_FAIL_INVALID_ARG (0xC0000409);
-    // _O_BINARY instead emits raw UTF-16 for wprintf, corrupting mixed logs.
-    // Text mode + UTF-8 LC_CTYPE supports both. LC_NUMERIC stays unchanged,
-    // and DecodeConsoleChunk already removes translated CRLF bytes.
+    // printf 和 wprintf 共用这些流（包括 Qt/库日志）。
+    // _O_U8TEXT 会拒绝窄字符写入，并触发 FAST_FAIL_INVALID_ARG（0xC0000409）；
+    // 而 _O_BINARY 会让 wprintf 输出原始 UTF-16，从而破坏混合日志。
+    // 文本模式配合 UTF-8 LC_CTYPE 可同时支持两者。LC_NUMERIC 保持不变，
+    // DecodeConsoleChunk 已会移除转换产生的 CRLF 字节。
     std::setlocale(LC_CTYPE, ".UTF8");
     _setmode(_fileno(stdout), _O_TEXT);
     _setmode(_fileno(stderr), _O_TEXT);

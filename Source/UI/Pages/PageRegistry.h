@@ -1,5 +1,5 @@
-// ============================================================
-// 页面注册表：侧边栏 24 个页面的标题/副标题/图标定义，
+﻿// ============================================================
+// 页面注册表：侧边栏页面的标题/副标题/图标定义，
 // 主窗口据此生成导航项与懒加载容器。
 // ============================================================
 #pragma once
@@ -7,6 +7,7 @@
 #include <QFluent/FluentIcon.h>
 
 #include <array>
+#include <span>
 
 namespace AegisNT {
 
@@ -16,6 +17,9 @@ struct PageDefinition {
   Fluent::IconType Icon;
 };
 
-const std::array<PageDefinition, 25> &PageDefinitions();
+// 保持已有路由编号；桌面专属页面追加在共享页面之后。
+inline constexpr int KVisualPageIndex = 26;
+const std::array<PageDefinition, KVisualPageIndex + 1> &PageDefinitions();
+std::span<const PageDefinition> ConsolePageDefinitions();
 
-} // namespace AegisNT
+} // 命名空间 AegisNT

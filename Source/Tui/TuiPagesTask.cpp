@@ -6,7 +6,7 @@
 // WindowManagerPage / CallbackPage / HotKeysPage）使用同一批后端调用、
 // 同一套列名与提示文案；耗时调用一律经 TuiAsync 回到 UI 线程改表格。
 // 驱动/AegisSentinel 缺失时显示 GUI 的失败文案，不解引用空数据。
-// 所有类型定义都留在本文件内（unity 包含，全局作用域）。
+// 所有类型定义都留在本文件内（合并编译包含，全局作用域）。
 // ============================================================
 
 #include "TuiAsync.h"
@@ -73,7 +73,7 @@ void CopyWide(WCHAR *Target, size_t Capacity, const std::string &Text) {
             _TRUNCATE);
 }
 
-} // namespace
+} // 命名空间
 // ------------------------------------------------------------
 // Task 页共用数据
 // ------------------------------------------------------------
@@ -96,6 +96,7 @@ struct TaskProcessRow {
   bool Ppl = false;
   bool Critical = false;
   bool Hidden = false;
+  AegisNT::ProcessEfficiencyState EfficiencyMode;
   UCHAR PplRaw = 0;
 };
 
@@ -187,13 +188,16 @@ void QueryProcessDetails(DWORD Pid, TaskProcessRow &Row,
   Row.HandleCount = 0;
   Row.HandleCountError = ERROR_SUCCESS;
   Row.HandleCountAvailable = false;
+  Row.EfficiencyMode = {};
 
   HANDLE Process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, Pid);
   if (!Process) {
     Row.HandleCountError = GetLastError();
+    Row.EfficiencyMode.ErrorCode = Row.HandleCountError;
     return;
   }
 
+  Row.EfficiencyMode = AegisNT::QueryProcessEfficiencyMode(Process);
   Row.HandleCountAvailable = GetProcessHandleCount(Process, &Row.HandleCount);
   if (!Row.HandleCountAvailable)
     Row.HandleCountError = GetLastError();
@@ -406,7 +410,7 @@ std::vector<TuiRow> FieldRows(
   return Rows;
 }
 
-} // namespace
+} // 命名空间
 
 // ------------------------------------------------------------
 // Task 页
@@ -424,8 +428,8 @@ public:
 
   void OnEnter() override {
     Process_.Headers = {"PID", "Name", "User", "Integrity", "PPL", "EPROCESS",
-                        "Parent PID"};
-    Process_.RightAlign = {true, false, false, false, false, false, true};
+                        "Parent PID", "Efficiency mode"};
+    Process_.RightAlign = {true, false, false, false, false, false, true, false};
     Process_.MultiSelect = true;
     Thread_.Headers = {"TID", "Parent ID", "Process", "ETHREAD", "Start Address",
                        "PreviousMode", "ApcQueueable", "Priority", "State"};
@@ -484,6 +488,8 @@ private:
     });
     Add("terminate", "terminate [pid...]  (choose kill method)",
         [this](std::vector<std::string> Args) { TerminateDialog(TargetPids(Args)); });
+    Add("efficiency", "efficiency [on|off|toggle] [pid...]",
+        [this](std::vector<std::string> Args) { SetSelectedProcessEfficiencyMode(Args); });
     Add("remove-ppl", "remove-ppl [pid...]", [this](std::vector<std::string> Args) {
       for (DWORD Pid : TargetPids(Args))
         RemovePpl(Pid);
@@ -791,6 +797,10 @@ private:
   }
 
   void RefreshProcesses() {
+    if (RuntimeModulesScanning()) {
+      SetStatus("Initializing drivers and modules...");
+      return;
+    }
     if (Refreshing_.exchange(true)) {
       Notify("Already refreshing.", NoticeKind::Info);
       return;
@@ -806,6 +816,7 @@ private:
           std::vector<WCHAR> ImagePath(32768);
           const bool UsedDriver =
               EnumProcessEntries(DriverEntries) && !DriverEntries.empty();
+          const DWORD DriverError = UsedDriver ? ERROR_SUCCESS : G_LastAegisCoreError;
           if (UsedDriver) {
             for (const PROCESS_ENUM_ENTRY &Entry : DriverEntries) {
               TaskProcessRow Row;
@@ -867,7 +878,7 @@ private:
             if (ProtectedSnapshot.contains(Row.Pid))
               Row.Protected = true;
           }
-          TuiPost([this, Result = std::move(Result), UsedDriver]() mutable {
+          TuiPost([this, Result = std::move(Result), UsedDriver, DriverError]() mutable {
             // 隐藏进程不在驱动枚举结果里：按存活状态决定保留还是丢弃。
             for (auto Retained = Retained_.begin(); Retained != Retained_.end();) {
               const DWORD Pid = Retained->first;
@@ -907,13 +918,19 @@ private:
             Refreshing_ = false;
             PopulateProcessTable();
             SetStatus(std::to_string(ProcessRows_.size()) + " processes  |  " +
-                      (UsedDriver ? "Driver enumeration" : "Toolhelp fallback"));
+                      (UsedDriver ? "Driver enumeration"
+                                  : Utf8(QString("Toolhelp fallback (driver error %1)")
+                                             .arg(DriverError))));
           });
         },
         [] {});
   }
 
   void RefreshThreads() {
+    if (RuntimeModulesScanning()) {
+      SetStatus("Initializing drivers and modules...");
+      return;
+    }
     if (ThreadsRefreshing_.exchange(true)) {
       Notify("Already refreshing.", NoticeKind::Info);
       return;
@@ -923,12 +940,15 @@ private:
         [this] {
           SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
           std::vector<TaskThreadRow> Result;
+          DWORD ErrorCode = ERROR_SUCCESS;
           ULONG Cursor = 0;
           auto Output = std::make_unique<THREAD_ENUM_OUTPUT>();
           for (int PageIndex = 0; PageIndex < 64; ++PageIndex) {
             ZeroMemory(Output.get(), sizeof(THREAD_ENUM_OUTPUT));
-            if (!EnumerateThreadsAll(Output.get(), Cursor))
+            if (!EnumerateThreadsAll(Output.get(), Cursor)) {
+              ErrorCode = G_LastAegisCoreError;
               break;
+            }
             for (ULONG Index = 0; Index < Output->Count; ++Index) {
               const THREAD_ENUM_ENTRY &Entry = Output->Entries[Index];
               TaskThreadRow Row;
@@ -948,11 +968,18 @@ private:
               break;
             Cursor = Output->NextCursor;
           }
-          TuiPost([this, Result = std::move(Result)]() mutable {
+          TuiPost([this, Result = std::move(Result), ErrorCode]() mutable {
             ThreadRows_ = std::move(Result);
             ThreadsRefreshing_ = false;
             PopulateThreadTable();
-            SetStatus(std::to_string(ThreadRows_.size()) + " threads");
+            if (ErrorCode != ERROR_SUCCESS) {
+              const QString Failure = QString("Thread enumeration failed (driver error %1).")
+                                          .arg(ErrorCode);
+              SetStatus(Utf8(Failure));
+              Notify(Utf8(Failure), NoticeKind::Error);
+            } else {
+              SetStatus(std::to_string(ThreadRows_.size()) + " threads");
+            }
           });
         },
         [] {});
@@ -974,16 +1001,67 @@ private:
           Utf8(Process.EprocessText.isEmpty() ? FormatTaskPointer(Process.Eprocess)
                                               : Process.EprocessText),
           std::to_string(Process.ParentPid),
+          AegisNT::FormatProcessEfficiencyMode(Process.EfficiencyMode),
       };
       Row.Detail = Row.Cells[1] + "  |  PID " + Row.Cells[0];
       Rows.push_back(std::move(Row));
     }
     Process_.Headers = {"PID", "Name", "User", "Integrity", "PPL", "EPROCESS",
-                        "Parent PID"};
-    Process_.RightAlign = {true, false, false, false, false, false, true};
+                        "Parent PID", "Efficiency mode"};
+    Process_.RightAlign = {true, false, false, false, false, false, true, false};
     Process_.Rows = std::move(Rows);
     Process_.Filter = Filter;
     Process_.Rebuild();
+  }
+
+  void SetSelectedProcessEfficiencyMode(std::vector<std::string> Args) {
+    std::string Mode = "toggle";
+    if (!Args.empty() && (LowerAscii(Args.front()) == "on" ||
+                          LowerAscii(Args.front()) == "off" ||
+                          LowerAscii(Args.front()) == "toggle")) {
+      Mode = LowerAscii(Args.front());
+      Args.erase(Args.begin());
+    }
+    for (const std::string &Arg : Args) {
+      DWORD Pid = 0;
+      if (!ParseUInt32(Arg, Pid) || Pid == 0) {
+        Notify("Usage: efficiency [on|off|toggle] [pid...]", NoticeKind::Warning);
+        return;
+      }
+    }
+    const std::vector<DWORD> Pids = TargetPids(Args);
+    if (Pids.empty())
+      return;
+    size_t Completed = 0;
+    for (DWORD Pid : Pids) {
+      bool Enabled = Mode == "on";
+      if (Mode == "toggle") {
+        const auto State = AegisNT::QueryProcessEfficiencyMode(Pid);
+        if (!State.Available) {
+          Notify(Utf8(QString("PID %1: error %2").arg(Pid).arg(State.ErrorCode)),
+                 NoticeKind::Error);
+          continue;
+        }
+        Enabled = !State.Enabled;
+      }
+      DWORD ErrorCode = ERROR_SUCCESS;
+      DWORD RollbackError = ERROR_SUCCESS;
+      if (AegisNT::SetProcessEfficiencyMode(Pid, Enabled, ErrorCode, RollbackError)) {
+        ++Completed;
+      } else {
+        QString Failure = QString("PID %1: error %2").arg(Pid).arg(ErrorCode);
+        if (RollbackError != ERROR_SUCCESS)
+          Failure += QString("; priority rollback failed (error %1)")
+                         .arg(RollbackError);
+        Notify(Utf8(Failure), NoticeKind::Error);
+      }
+    }
+    Notify(Utf8(QString("Efficiency mode updated for %1 of %2 process(es).")
+                    .arg(Completed).arg(Pids.size())),
+           Completed == Pids.size() ? NoticeKind::Success : NoticeKind::Warning);
+    if (Completed != 0)
+      MarkMutated();
+    RefreshProcesses();
   }
 
   void PopulateThreadTable() {
@@ -1717,7 +1795,7 @@ private:
            NoticeKind::Warning);
   }
 
-  // ---- 详情（按 tab 展开为只读对话框） ----
+  // ---- 详情（按标签页展开为只读对话框） ----
 
   void ShowInspector(DWORD Pid, const std::string &Tab) {
     const TaskProcessRow *Selected = FindProcess(Pid);
@@ -2599,7 +2677,7 @@ QString HttpFlowAddress(uint32_t Address) {
       .arg(Address & 0xFF);
 }
 
-} // namespace
+} // 命名空间
 
 class MonitorPage final : public TuiPage {
 public:
@@ -2784,9 +2862,9 @@ private:
         });
     Add("rules-refresh", "rules-refresh  (reload rules from the driver)",
         [this](std::vector<std::string>) { RefreshRules(); });
-    Add("rules-import", "rules-import  (from Monitor/RulesV3 in the config)",
+    Add("rules-import", "rules-import  (from Monitor/Rules in the config)",
         [this](std::vector<std::string>) { ImportRules(); });
-    Add("rules-export", "rules-export  (to Monitor/RulesV3 in the config)",
+    Add("rules-export", "rules-export  (to Monitor/Rules in the config)",
         [this](std::vector<std::string>) { ExportRules(); });
     Add("devices-filter", "devices-filter [hardware=..] [vid=..] [pid=..]",
         [this](std::vector<std::string> Args) { ApplyDeviceFilter(Args); });
@@ -3104,7 +3182,7 @@ private:
     SystemRunning_ = false;
     SystemStopping_ = false;
     SetStatus("Stopped");
-    KernelTelemetryStatus_ = "V3 telemetry: idle";
+    KernelTelemetryStatus_ = "Kernel telemetry: idle";
   }
 
   void StopSystem() {
@@ -3149,14 +3227,14 @@ private:
             if (!SystemRunning_ || SystemMode_ != 1)
               return;
             if (!Ok) {
-              KernelTelemetryStatus_ = "V3 telemetry unavailable (" +
+              KernelTelemetryStatus_ = "Kernel telemetry unavailable (" +
                                        std::to_string(Error) + ")";
               return;
             }
             const uint64_t Dropped =
                 Stats.SystemDropped + Stats.FileDropped + Stats.NetworkDropped;
             KernelTelemetryStatus_ =
-                "V3 seq " + std::to_string(Stats.LastSequence) + " | queue S " +
+                "Kernel sequence " + std::to_string(Stats.LastSequence) + " | queue S " +
                 std::to_string(Stats.SystemQueued) + "/" +
                 std::to_string(Stats.SystemHighWatermark) + " F " +
                 std::to_string(Stats.FileQueued) + "/" +
@@ -3207,7 +3285,7 @@ private:
       return;
     }
     const std::filesystem::path DllPath =
-        std::filesystem::path(QCoreApplication::applicationDirPath().toStdWString()) /
+        std::filesystem::path(AegisRuntimeDirPath().toStdWString()) /
         L"ExtraDLL" / L"MonitorHook.dll";
     if (!std::filesystem::exists(DllPath)) {
       Dll_->Stop();
@@ -3269,7 +3347,7 @@ private:
     }
     ClearStream(2);
     const std::filesystem::path Directory =
-        std::filesystem::path(QCoreApplication::applicationDirPath().toStdWString()) /
+        std::filesystem::path(AegisRuntimeDirPath().toStdWString()) /
         L"ExtraDLL";
     if (!NetMon_LoadWinDivertDllFromDirectory(Directory.c_str())) {
       Notify(Utf8(QString("Unable to load WinDivert.dll (error %1).")
@@ -3316,7 +3394,7 @@ private:
     }
     ClearStream(3);
     const std::filesystem::path Directory(
-        QCoreApplication::applicationDirPath().toStdWString());
+        AegisRuntimeDirPath().toStdWString());
     http_capture::Config Config;
     Config.CaptureHttp = true;
     Config.CaptureHttps = true;
@@ -3736,20 +3814,21 @@ private:
     if (!RulesDirty_)
       return;
     RulesDirty_ = false;
-    SetConfigurationValue("Monitor", "RulesV3", RulesToJson(RuleList_));
+    SetConfigurationValue("Monitor", "Rules", RulesToJson(RuleList_));
   }
 
   void ExportRules() {
-    SetConfigurationValue("Monitor", "RulesV3", RulesToJson(RuleList_));
+    SetConfigurationValue("Monitor", "Rules", RulesToJson(RuleList_));
     SaveConfiguration();
-    Notify("Rules saved to Monitor/RulesV3.", NoticeKind::Success);
+    Notify("Rules saved to Monitor/Rules.", NoticeKind::Success);
   }
 
   void ImportRules() {
     const QJsonArray Saved =
-        ConfigurationValue("Monitor", "RulesV3", QJsonArray()).toArray();
+        ConfigurationValue("Monitor", "Rules",
+            ConfigurationValue("Monitor", "RulesV3", QJsonArray())).toArray();
     if (Saved.isEmpty()) {
-      Notify("No saved rules in Monitor/RulesV3.", NoticeKind::Warning);
+      Notify("No saved rules in Monitor/Rules.", NoticeKind::Warning);
       return;
     }
     ULONG Added = 0;
@@ -3936,7 +4015,7 @@ private:
   QString FilterPid_;
   std::string FilterPrefix_;
   bool RegistryPreview_ = false;
-  std::string KernelTelemetryStatus_ = "V3 telemetry: idle";
+  std::string KernelTelemetryStatus_ = "Kernel telemetry: idle";
   std::atomic_bool KernelTelemetryRefreshing_{false};
   std::atomic_bool SystemRunning_{false};
   std::atomic_bool SystemStopping_{false};
@@ -4162,7 +4241,7 @@ QString WindowRectText(const WindowRow &Window) {
       .arg(Window.Rect.bottom - Window.Rect.top);
 }
 
-} // namespace
+} // 命名空间
 
 class WindowPage final : public TuiPage {
 public:
@@ -4950,7 +5029,7 @@ std::string CallbackTypeName(ULONG Type) {
   }
 }
 
-} // namespace
+} // 命名空间
 
 class CallbackPage final : public TuiPage {
 public:
@@ -5446,4 +5525,4 @@ std::unique_ptr<TuiPage> MakeHotKeysPage(int Index) {
   return std::make_unique<HotKeysPage>(Index);
 }
 
-} // namespace AegisNT::Tui
+} // 命名空间 AegisNT::Tui

@@ -21,7 +21,7 @@ namespace AegisNT::Tui {
 
 // ------------------------------------------------------------
 // 页面共用的小工具（独立命名空间，避免与其它 Tui*.cpp 里的
-// 匿名 namespace 助手重名——它们在同一个 TU 里会合并）。
+// 匿名命名空间助手重名——它们在同一个 TU 里会合并）。
 // ------------------------------------------------------------
 namespace Kd {
 
@@ -693,7 +693,7 @@ std::vector<ServiceRowData> FetchServices() {
   return Result;
 }
 
-} // namespace Kd
+} // 命名空间 Kd
 
 // ============================================================
 // 索引 6：Driver
@@ -1240,7 +1240,7 @@ private:
   }
 
   // 关键：TuiTable 的选中行是 Visible 的下标，必须先映射回 Rows_，
-  // 否则筛选状态下的动作会作用到错误的服务（GUI 上下文菜单有此 bug）。
+  // 否则筛选状态下的动作会作用到错误的服务（GUI 上下文菜单有此缺陷）。
   const Kd::ServiceRowData *CurrentService() const {
     const int RowIndex = Table_.CurrentRowIndex();
     if (RowIndex < 0 || RowIndex >= static_cast<int>(Rows_.size()))
@@ -1401,7 +1401,7 @@ struct TableQueryResult {
   bool Success = false;
   // 模块清单在刷新线程里取一次，Populate 用它解析地址归属。
   std::vector<INVENTORY_RECORD> Modules;
-  // APC 投递捕获：装载 APC 标签页时在 worker 线程一次性 Drain，
+  // APC 投递捕获：装载 APC 标签页时在工作线程一次性 Drain，
   // 避免在 UI 线程发 IOCTL。
   bool CaptureQueried = false;
   bool CaptureEnabled = false;
@@ -1439,7 +1439,7 @@ struct TableTabLoad {
   DWORD ErrorCode = ERROR_SUCCESS;
 };
 
-// 输入是当前查询快照（共享只读），worker 内复制一份再装载该标签页，
+// 输入是当前查询快照（共享只读），工作线程内复制一份再装载该标签页，
 // 回调里整体替换，避免与 UI 线程的 Populate 竞争。
 TableTabLoad LoadTableTab(std::shared_ptr<const TableQueryResult> Snapshot,
                           int Kind) {
@@ -1490,7 +1490,7 @@ TableTabLoad LoadTableTab(std::shared_ptr<const TableQueryResult> Snapshot,
     Result.ApcAvailable = Success || ErrorCode == ERROR_NOT_FOUND;
     Result.ApcError = ErrorCode;
 
-    // 投递捕获：进入 APC 页时一次性 Drain 填充；之后由 500ms tick 增量追加。
+    // 投递捕获：进入 APC 页时一次性 Drain 填充；之后由 500ms 定时触发增量追加。
     const ULONG MaxShow = APC_CAPTURE_MAX_ENTRIES;
     std::vector<BYTE> Buffer(sizeof(APC_CAPTURE_OUTPUT) +
                              sizeof(APC_CAPTURE_ENTRY) * (MaxShow - 1));
@@ -1538,7 +1538,7 @@ bool TableTabAlreadyLoaded(const TableQueryResult &Result, int Tab) {
          (Tab == 10 && Result.DpcQueried) || (Tab == 11 && Result.ApcQueried);
 }
 
-} // namespace Kd
+} // 命名空间 Kd
 
 class TablePage final : public TuiPage {
 public:
@@ -1585,7 +1585,7 @@ public:
   }
 
   void OnTick(int64_t NowMs) override {
-    // 仅 APC 捕获页需要 500 ms 一次的 drain；非当前页 shell 不会 tick。
+    // 仅 APC 捕获页需要 500 ms 一次的读取并清空；非当前页 shell 不会定时触发。
     if (Kind_ != 11)
       return;
     if (LastDrainMs_ != 0 && NowMs - LastDrainMs_ < 500)
@@ -1600,7 +1600,7 @@ public:
     if (!SummaryQueried_)
       Refresh(false);
     Populate();
-    // 先用一行 tab 列出 12 张系统表（当前表加方括号），再是顶部状态行，
+    // 先用一行标签页列出 12 张系统表（当前表加方括号），再是顶部状态行，
     // 最后是表格本体——与 GUI 顶部的 "table / capture" 栏对应。
     std::string Text = KindStrip();
     Text += '\n';
@@ -1793,7 +1793,7 @@ private:
     Meta_.push_back(RowMeta{RemoveTarget, DpcCpu});
   }
 
-  // 直接构造 capture 行（已带完整元数据）。
+  // 直接构造捕获行（已带完整元数据）。
   void AppendCaptureRows(const APC_CAPTURE_ENTRY *Entries, ULONG Count) {
     for (ULONG Index = 0; Index < Count; ++Index) {
       const APC_CAPTURE_ENTRY &Entry = Entries[Index];
@@ -2113,7 +2113,7 @@ private:
                  "empty.",
                  0, 0);
 
-        // 投递捕获（装载 APC 页时已在 worker 线程 Drain；之后由 500ms tick 追加）。
+        // 投递捕获（装载 APC 页时已在工作线程 Drain；之后由 500ms 定时触发追加）。
         if (Result.CaptureQueried) {
           CaptureEnabled_ = Result.CaptureEnabled;
           AppendCaptureRows(Result.CaptureEntries.data(),
@@ -2607,7 +2607,7 @@ struct SessionActionResult {
   std::string Message;
 };
 
-} // namespace Kd
+} // 命名空间 Kd
 
 class KernelInspectorPage final : public TuiPage {
 public:
@@ -3821,7 +3821,7 @@ ResearchResult FetchResearch(const QJsonObject &Baseline) {
   return Result;
 }
 
-} // namespace Kd
+} // 命名空间 Kd
 
 class KernelResearchPage final : public TuiPage {
 public:
@@ -4608,4 +4608,4 @@ std::unique_ptr<TuiPage> MakeHookPage(int Index) {
   return std::make_unique<HookPage>(Index);
 }
 
-} // namespace AegisNT::Tui
+} // 命名空间 AegisNT::Tui

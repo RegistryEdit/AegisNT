@@ -1,8 +1,8 @@
-"""Real Windows ConPTY transport; capture RGB bytes from the Release binary.
+"""使用真实 Windows ConPTY 传输，从 Release 二进制捕获 RGB 字节。
 
-No terminal framework, simulated ANSI renderer, global keystrokes or account
-credentials. An isolated fixture/config is shared with the other smoke suites;
-run these suites sequentially.
+不使用终端框架、模拟 ANSI 渲染器、全局按键或账户
+凭据。与其他冒烟测试套件共享隔离的测试数据/配置；
+这些套件应顺序运行。
 """
 import ctypes as C
 from ctypes import wintypes as W
@@ -137,8 +137,8 @@ def run():
             try:
                 t.wait('❯'); t.command('use File'); t.command('show | find "dll"')
                 raw=t.text()
-                # Transport still sends cursor/erase sequences. Color SGR must
-                # be absent; these are different from console positioning.
+                # 传输层仍会发送光标/清除序列。颜色 SGR 必须
+                # 不存在；它们与控制台定位序列不同。
                 sgr=re.findall(r'\x1b\[([0-9;]*)m',raw)
                 assert all(x in ('','0') for x in sgr),sgr
                 (REPORT/('conpty-'+variable.lower()+'.ansi')).write_bytes(bytes(t.data))

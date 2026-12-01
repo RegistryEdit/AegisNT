@@ -304,7 +304,7 @@ private:
     SetRefreshUiState(RefreshButton, RefreshIndicator, nullptr, true);
     const bool UseKernel = KernelModeCheck->isChecked();
     QPointer<WindowManagerPage> Page(this);
-    std::thread([Page, ShowResult, UseKernel] {
+    AegisNT::StartBackgroundWork([Page, ShowResult, UseKernel] {
       std::vector<WindowRow> Result;
       std::map<HWND, int> ZOrder;
       int ZPosition = 0;
@@ -437,9 +437,9 @@ private:
               Row.IsAppWindow = (Row.ExStyle & WS_EX_APPWINDOW) != 0;
               Row.IsPopup = (Row.Style & WS_POPUP) != 0;
               Row.IsChild = (Row.Style & WS_CHILD) != 0;
-              /* Kernel enumeration is optional.  Keep the same flag ABI for
-                 the Win32 fallback so the Flags column remains useful when
-                 the private win32k layout is unavailable. */
+              /* 内核枚举是可选功能。Win32 回退实现保持相同的标志 ABI，
+                 使私有 win32k 布局不可用时，
+                 Flags 列仍然有用。 */
               Row.KernelFlags =
                   (Row.Visible ? WINDOW_FLAG_VISIBLE : 0u) |
                   (Row.Enabled ? WINDOW_FLAG_ENABLED : 0u) |
@@ -518,7 +518,7 @@ private:
               ShowSuccessNotice(Page, "Window", "Window list refreshed.");
           },
           Qt::QueuedConnection);
-    }).detach();
+    });
   }
 
   void Populate() {

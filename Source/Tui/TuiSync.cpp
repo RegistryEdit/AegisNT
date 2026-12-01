@@ -1,6 +1,6 @@
 // ============================================================
 // 前端间同步实现：代数计数 + 页面水位。
-// （unity 包含进 AegisNT.cpp，全局作用域）
+// （合并编译包含进 AegisNT.cpp，全局作用域）
 // ============================================================
 
 #include "TuiSync.h"
@@ -30,7 +30,7 @@ std::atomic_bool &SurfaceActive() {
   return Value;
 }
 
-} // namespace
+} // 命名空间
 
 std::atomic<uint64_t> &SyncGeneration() { return Generation(); }
 
@@ -58,4 +58,4 @@ bool ConsoleSurfaceActive() { return SurfaceActive().load(); }
 
 void SetConsoleSurfaceActive(bool Active) { SurfaceActive() = Active; }
 
-} // namespace AegisNT::Tui
+} // 命名空间 AegisNT::Tui

@@ -62,7 +62,7 @@ private:
       return;
     SetRefreshUiState(RefreshButton, RefreshIndicator, nullptr, true);
     QPointer<ServiceManagerPage> Page(this);
-    std::thread([Page, ShowResult] {
+    AegisNT::StartBackgroundWork([Page, ShowResult] {
       std::vector<ServiceRow> Result;
       SC_HANDLE Scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_ENUMERATE_SERVICE);
       if (Scm) {
@@ -170,7 +170,7 @@ private:
               ShowSuccessNotice(Page, "Service", "Service list refreshed.");
           },
           Qt::QueuedConnection);
-    }).detach();
+    });
   }
 
   void Populate() {

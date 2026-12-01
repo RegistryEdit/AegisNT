@@ -4,8 +4,8 @@
 #include <vector>
 
 namespace AegisNT::Tui {
-// Search is literal and Unicode case-insensitive. No regular-expression or
-// external shell interpretation; quoted pipes and Windows paths stay literal.
+// 搜索按字面值执行，并以 Unicode 方式忽略大小写。不进行正则表达式或
+// 外部 shell 解释；引号内的管道符和 Windows 路径保持字面含义。
 inline bool TerminalContains(const std::string &Text, const std::string &Needle) {
   return QString::fromStdString(Text).contains(QString::fromStdString(Needle), Qt::CaseInsensitive);
 }
@@ -47,8 +47,8 @@ inline std::string TerminalHighlight(const std::string &Text,
   return TerminalHighlight(Text, Needles, ToneInk(Base));
 }
 
-// Wrap already styled output by measured cells, carrying only SGR styles.
-// Keyword spans survive a line break, and ANSI bytes never consume columns.
+// 按测量出的显示单元数折行已带样式的输出，仅延续 SGR 样式。
+// 关键词范围跨换行仍然有效，ANSI 字节不占显示列。
 inline std::vector<std::string> TerminalWrapStyled(const std::string &Text, int Width) {
   struct Glyph { char32_t Point; std::string Style; int Cells; };
   std::vector<Glyph> Glyphs;
@@ -103,15 +103,15 @@ inline std::vector<std::string> TerminalWrapStyled(const std::string &Text, int 
 struct TerminalSearchLine {
   size_t Number;
   std::string Text;
-  // Semantic spans are metadata from the same table snapshot, never captured
-  // escape sequences. Text remains the sole matching/copy payload.
+  // 语义片段是来自同一表格快照的元数据，绝非捕获到的转义序列。
+  // Text 始终是唯一的匹配/复制载荷。
   std::vector<std::pair<std::string, TuiInk>> Spans;
 };
 inline std::string HighlightSearchLine(const TerminalSearchLine &Line,
     const std::vector<std::string> &Queries) {
   if (Line.Spans.empty()) return TerminalHighlight(Line.Text, Queries);
-  // Match the full plain row first so a literal spanning two fields still
-  // highlights correctly. Offset masks include field separators.
+  // 先在整个纯文本行上匹配，使跨越两个字段的字面量仍能正确高亮。
+  // 偏移掩码包含字段分隔符。
   const auto Value = QString::fromStdString(Line.Text);
   std::vector<bool> Mask(static_cast<size_t>(Value.size()), false);
   for (const auto &Q : Queries) {
@@ -180,8 +180,8 @@ inline bool SplitTerminalPipeline(const std::string &Line, std::vector<std::stri
   return Error.empty();
 }
 
-// Completion is a preview only until Tab is pressed. Context is the segment
-// after the last unquoted pipe, so `ls | gr` can complete to `ls | grep`.
+// 按下 Tab 前，补全仅为预览。上下文是最后一个未加引号的管道符
+// 之后的片段，因此 `ls | gr` 可补全为 `ls | grep`。
 inline std::vector<std::string> TerminalCompletions(
     const std::string &Input, const std::vector<std::string> &Candidates) {
   char Quote = 0;
@@ -205,4 +205,4 @@ inline std::vector<std::string> TerminalCompletions(
       Out.push_back(Stem + Candidate);
   return Out;
 }
-} // namespace AegisNT::Tui
+} // 命名空间 AegisNT::Tui

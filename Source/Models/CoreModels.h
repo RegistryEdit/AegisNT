@@ -203,4 +203,4 @@ private:
     QString ErrorMessage;
 };
 
-} // namespace AegisNT
+} // 命名空间 AegisNT

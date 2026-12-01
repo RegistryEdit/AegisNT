@@ -1,6 +1,6 @@
 // ============================================================
 // 页面工厂声明：集中引入全部页面类头文件，
-// 提供按索引创建页面（CreatePageBody）与信息页创建函数。
+// 供主窗口的 CreatePageBody 按导航索引创建页面。
 // ============================================================
 #pragma once
 
@@ -31,5 +31,3 @@
 class QWidget;
 
 QWidget *CreateInformationPage();
-
-QWidget *CreatePageBody(int Index);

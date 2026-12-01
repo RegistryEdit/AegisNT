@@ -9,7 +9,7 @@ struct SnapshotDriverState {
 };
 
 struct SnapshotMeta {
-  int SchemaVersion = 1;
+  int SchemaVersion = 2;
   QString CapturedAtUtc;
   QString MachineName;
   QString WindowsVersion;
@@ -54,6 +54,7 @@ struct SnapshotDocument {
   std::vector<ProcessSnapshotEntry> Processes;
   std::vector<DriverSnapshotEntry> Drivers;
   std::vector<CallbackSnapshotEntry> Callbacks;
+  QJsonObject Collections;
   QString Source;
   QString LoadPath;
   QString WarningText;
@@ -84,6 +85,7 @@ struct SnapshotDiffResult {
   DiffStats ProcessStats;
   DiffStats DriverStats;
   DiffStats CallbackStats;
+  QJsonObject CollectionDiffs;
   QStringList Warnings;
 };
 
@@ -222,7 +224,7 @@ QString JsonValueText(const QJsonValue &Value);
 
     SnapshotMeta BuildSnapshotMeta() {
       SnapshotMeta Meta;
-      Meta.SchemaVersion = 1;
+      Meta.SchemaVersion = 2;
       Meta.CapturedAtUtc = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
       Meta.MachineName = QSysInfo::machineHostName();
       Meta.WindowsVersion = QueryWindowsVersionText();
@@ -404,6 +406,8 @@ QString JsonValueText(const QJsonValue &Value);
           CaptureDrivers(Result.DriverOk, Result.Failures);
       Result.Document.Callbacks =
           CaptureCallbacks(Result.CallbackOk, Result.Failures);
+      for (const auto &Domain : {QString("service"), QString("window"), QString("network")})
+        Result.Document.Collections[Domain] = AegisNT::CollectSystemSnapshot(Domain);
       Result.Document.WarningText = Result.Failures.join('\n');
       return Result;
     }
@@ -462,7 +466,8 @@ QString JsonValueText(const QJsonValue &Value);
     }
 
     QString ProcessKey(const ProcessSnapshotEntry &Entry) {
-      return QString::number(Entry.Pid);
+      return QString::number(Entry.Pid) + "|" + (Entry.CreateTime.isEmpty()
+          ? "unknown:" + FormatPointer(Entry.Eprocess) : Entry.CreateTime);
     }
 
     QString DriverKey(const DriverSnapshotEntry &Entry) {
@@ -625,10 +630,10 @@ QString JsonValueText(const QJsonValue &Value);
         return false;
       }
       const int Version = Meta.value("SchemaVersion").toInt(-1);
-      if (Version != 1) {
-        Error = QString("Unsupported schema version %1. Expected %2.")
+      if (Version != 1 && Version != 2) {
+        Error = QString("Unsupported schema version %1. Expected 1 or %2.")
                     .arg(Version)
-                    .arg(1);
+                    .arg(2);
         return false;
       }
       SnapshotDocument Parsed;
@@ -668,11 +673,17 @@ QString JsonValueText(const QJsonValue &Value);
           !ParseArray(Root, "Callbacks", ParseCallback, Parsed.Callbacks)) {
         return false;
       }
+      if (Version == 2) {
+        if (!Root.value("Collections").isObject()) { Error = "Snapshot is missing the Collections object"; return false; }
+        Parsed.Collections = Root.value("Collections").toObject();
+        for (auto I = Parsed.Collections.begin(); I != Parsed.Collections.end(); ++I)
+          if (!I.value().isObject() || !I.value().toObject().value("records").isArray()) { Error = "Invalid snapshot collection"; return false; }
+      }
       Out = std::move(Parsed);
       return true;
     }
 
-    QByteArray SerializeDocument(const SnapshotDocument &Document) {
+    QJsonObject DocumentJson(const SnapshotDocument &Document) {
       QJsonObject Root;
       Root.insert("Meta", ToJson(Document.Meta));
       QJsonArray Processes;
@@ -687,7 +698,12 @@ QString JsonValueText(const QJsonValue &Value);
       Root.insert("Processes", Processes);
       Root.insert("Drivers", Drivers);
       Root.insert("Callbacks", Callbacks);
-      return QJsonDocument(Root).toJson(QJsonDocument::Indented);
+      if (Document.Meta.SchemaVersion >= 2) Root.insert("Collections", Document.Collections);
+      return Root;
+    }
+
+    QByteArray SerializeDocument(const SnapshotDocument &Document) {
+      return QJsonDocument(DocumentJson(Document)).toJson(QJsonDocument::Indented);
     }
 
     void AddUniqueDiffEntry(QHash<QString, QJsonObject> &Map,
@@ -942,15 +958,25 @@ QString JsonValueText(const QJsonValue &Value);
       Result.Callbacks =
           BuildCallbackDiffRows(A.Callbacks, B.Callbacks, Result.CallbackStats,
                                 Result.Warnings);
+      for (auto I = A.Collections.begin(); I != A.Collections.end(); ++I) {
+        if (!B.Collections.contains(I.key())) { Result.Warnings.append(I.key() + ": absent from snapshot B"); continue; }
+        Result.CollectionDiffs[I.key()] = AegisNT::CompareSystemSnapshots(I.value().toObject(), B.Collections.value(I.key()).toObject());
+        if (Result.CollectionDiffs[I.key()].toObject().contains("error")) Result.Warnings.append(I.key() + ": " + Result.CollectionDiffs[I.key()].toObject().value("error").toString());
+      }
+      for (auto I = B.Collections.begin(); I != B.Collections.end(); ++I)
+        if (!A.Collections.contains(I.key())) Result.Warnings.append(I.key() + ": absent from snapshot A (older snapshots do not contain additional collections)");
+      for (const auto &P : A.Processes) if (P.CreateTime.isEmpty()) { Result.Warnings.append("Snapshot A contains processes without creation time; PID reuse cannot be resolved for those entries."); break; }
+      for (const auto &P : B.Processes) if (P.CreateTime.isEmpty()) { Result.Warnings.append("Snapshot B contains processes without creation time; PID reuse cannot be resolved for those entries."); break; }
       return Result;
     }
-} // namespace SnapshotModel
+} // 命名空间 SnapshotModel
 
 QWidget *CreateSnapshotLabPage() {
   // 模型已提取到 SnapshotModel 命名空间（供控制台前端复用）。
   using namespace SnapshotModel;
   struct SnapshotLabPage final : public AegisNT::PageBase {
     explicit SnapshotLabPage(QWidget *Parent = nullptr) : AegisNT::PageBase(nullptr, Parent) {
+      setObjectName("SnapshotLabPage");
       auto *Layout = GetMainLayout();
       ConfigurePageLayout(Layout);
 
@@ -962,30 +988,44 @@ QWidget *CreateSnapshotLabPage() {
       CompareButton = MakeButton("Compare A/B");
       ClearButton = MakeButton("Clear");
       BaselineButton = MakeButton("Set Baseline");
+      CaptureButton->setObjectName("SnapshotCapture");
+      LoadButton->setObjectName("SnapshotLoad");
+      SaveButton->setObjectName("SnapshotSave");
+      CompareButton->setObjectName("SnapshotCompare");
+      ClearButton->setObjectName("SnapshotClear");
+      BaselineButton->setObjectName("SnapshotBaseline");
       WatchCombo = new ComboBox;
+      WatchCombo->setObjectName("SnapshotWatch");
       WatchCombo->addItems({"Watch off", "Watch 5 min", "Watch 15 min",
                             "Watch 60 min"});
+      WatchCombo->setCurrentIndex(0);
       for (PushButton *Button :
            {CaptureButton, LoadButton, SaveButton, CompareButton, ClearButton,
             BaselineButton})
-        ConfigureActionButton(Button, 108, KStandardButtonHeight);
+        ConfigureActionButton(Button, 88, KStandardButtonHeight);
       SaveButton->setEnabled(false);
       CompareButton->setEnabled(false);
       ProgressRing = new IndeterminateProgressRing(this, false);
       ProgressRing->setFixedSize(22, 22);
       ProgressRing->hide();
       StatusLabel = new BodyLabel("Ready");
+      StatusLabel->setObjectName("SnapshotStatus");
+      StatusLabel->setWordWrap(true);
+      StatusLabel->setProperty("TextRole", "Muted");
       Toolbar->addWidget(CaptureButton);
       Toolbar->addWidget(LoadButton);
       Toolbar->addWidget(SaveButton);
       Toolbar->addWidget(CompareButton);
       Toolbar->addWidget(ClearButton);
-      Toolbar->addWidget(BaselineButton);
-      Toolbar->addWidget(WatchCombo);
       Toolbar->addStretch(1);
-      Toolbar->addWidget(StatusLabel);
       Toolbar->addWidget(ProgressRing);
       Layout->addLayout(Toolbar);
+      auto *WatchToolbar = new QHBoxLayout;
+      ConfigureToolbarLayout(WatchToolbar);
+      WatchToolbar->addWidget(BaselineButton);
+      WatchToolbar->addWidget(WatchCombo);
+      WatchToolbar->addStretch(1);
+      Layout->addLayout(WatchToolbar);
 
       BaselineTimer = new QTimer(this);
       QObject::connect(
@@ -1035,53 +1075,49 @@ QWidget *CreateSnapshotLabPage() {
       QObject::connect(BaselineTimer, &QTimer::timeout, this,
                        [this] { RunBaselineCheck(); });
 
-      auto *Body = new Splitter(Qt::Horizontal);
-      Body->setChildrenCollapsible(false);
-      Body->setHandleWidth(1);
-      Layout->addWidget(Body, 1);
+      // Selection and metadata are compact controls above the result area.
+      // A slot table and a second navigation table used to consume most of
+      // the width even though neither contains tabular result data.
+      SlotTabs = new TabBar;
+      SlotTabs->setObjectName("SnapshotSlots");
+      SlotTabs->setAddButtonVisible(false);
+      SlotTabs->setTabsClosable(false);
+      SlotTabs->setMovable(false);
+      SlotTabs->addTab("snapshot-a", "Snapshot A");
+      SlotTabs->addTab("snapshot-b", "Snapshot B");
+      Layout->addWidget(SlotTabs);
+      SlotDetails = new BodyLabel;
+      SlotDetails->setObjectName("SnapshotSlotDetails");
+      SlotDetails->setWordWrap(true);
+      SlotDetails->setProperty("TextRole", "Muted");
+      Layout->addWidget(SlotDetails);
 
-      SlotTable = MakeTable({"Slot", "Captured At", "Source", "Objects"});
-      SlotTable->setRowCount(2);
-      SlotTable->setSelectionMode(QAbstractItemView::SingleSelection);
-      SlotTable->setSelectionBehavior(QAbstractItemView::SelectRows);
-      SlotTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
-      SlotTable->horizontalHeader()->setSectionResizeMode(
-          0, QHeaderView::ResizeToContents);
-      SlotTable->horizontalHeader()->setSectionResizeMode(
-          1, QHeaderView::ResizeToContents);
-      SlotTable->horizontalHeader()->setSectionResizeMode(
-          2, QHeaderView::ResizeToContents);
-      SlotTable->horizontalHeader()->setSectionResizeMode(3,
-                                                          QHeaderView::Stretch);
-      InitializeSlotTableRow(0, "Snapshot A");
-      InitializeSlotTableRow(1, "Snapshot B");
-      Body->addWidget(SlotTable);
-
-      auto *RightBody = new Splitter(Qt::Horizontal);
-      RightBody->setChildrenCollapsible(false);
-      RightBody->setHandleWidth(1);
-      auto *RightHost = new QWidget;
-      auto *RightLayout = new QVBoxLayout(RightHost);
-      RightLayout->setContentsMargins(0, 0, 0, 0);
-      RightLayout->setSpacing(10);
-      DiffViewList = new ListWidget;
-      DiffViewList->setObjectName("HandleLabViewList");
-      DiffViewList->setMinimumWidth(152);
-      DiffViewList->setMaximumWidth(184);
-      DiffViewList->setSpacing(2);
-      DiffViewList->setFrameShape(QFrame::NoFrame);
-      DiffViewList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-      DiffViewList->addItems({"Processes", "Drivers", "Callbacks", "Summary"});
-      DiffViewList->setCurrentRow(0);
-      RightBody->addWidget(DiffViewList);
+      DiffTabs = new TabBar;
+      DiffTabs->setObjectName("SnapshotCategories");
+      DiffTabs->setAddButtonVisible(false);
+      DiffTabs->setTabsClosable(false);
+      DiffTabs->setMovable(false);
+      DiffTabs->addTab("processes", "Processes");
+      DiffTabs->addTab("drivers", "Drivers");
+      DiffTabs->addTab("callbacks", "Callbacks");
+      DiffTabs->addTab("summary", "Summary");
+      Layout->addWidget(DiffTabs);
 
       DiffPages = new QStackedWidget;
+      DiffPages->setObjectName("SnapshotResults");
       ProcessDiffTable =
           CreateDiffTable({"State", "Key", "Primary Name", "Change Summary"});
+      ProcessDiffTable->setObjectName("SnapshotProcessDiff");
       DriverDiffTable =
           CreateDiffTable({"State", "Key", "Primary Name", "Change Summary"});
+      DriverDiffTable->setObjectName("SnapshotDriverDiff");
       CallbackDiffTable =
           CreateDiffTable({"State", "Key", "Primary Name", "Change Summary"});
+      CallbackDiffTable->setObjectName("SnapshotCallbackDiff");
+      for (auto *Table : {ProcessDiffTable, DriverDiffTable, CallbackDiffTable}) {
+        Table->setProperty("NlTitle", "Comparison results");
+        Table->setProperty("NlEmptyText", "Load or capture both snapshots, then compare A/B.");
+      }
       SummaryView = new PlainTextEdit;
       SummaryView->setReadOnly(true);
       SummaryView->setPlaceholderText("Compare A and B to view summary.");
@@ -1091,18 +1127,8 @@ QWidget *CreateSnapshotLabPage() {
       DiffPages->addWidget(DriverDiffTable);
       DiffPages->addWidget(CallbackDiffTable);
       DiffPages->addWidget(SummaryView);
-      RightLayout->addWidget(DiffPages, 1);
-
-      auto *BottomInfo = new BodyLabel(
-          "State bar: source, capture time, object counts, and diff totals.");
-      BottomInfo->setProperty("TextRole", "Muted");
-      RightLayout->addWidget(BottomInfo);
-      RightBody->addWidget(RightHost);
-      RightBody->setStretchFactor(0, 0);
-      RightBody->setStretchFactor(1, 1);
-      Body->addWidget(RightBody);
-      Body->setStretchFactor(0, 0);
-      Body->setStretchFactor(1, 1);
+      Layout->addWidget(DiffPages, 1);
+      Layout->addWidget(StatusLabel);
 
       QObject::connect(CaptureButton, &QPushButton::clicked, this,
                        [this] { CaptureIntoNextSlot(); });
@@ -1115,9 +1141,9 @@ QWidget *CreateSnapshotLabPage() {
       QObject::connect(ClearButton, &QPushButton::clicked, this,
                        [this] { ClearAll(); });
       QObject::connect(
-          SlotTable, &QTableWidget::itemSelectionChanged, this,
-          [this] { RefreshUiState(); });
-      QObject::connect(DiffViewList, &QListWidget::currentRowChanged, DiffPages,
+          SlotTabs, &TabBar::currentChanged, this,
+          [this](int) { RefreshUiState(); });
+      QObject::connect(DiffTabs, &TabBar::currentChanged, DiffPages,
                        [this](int Row) {
                          if (Row >= 0 && Row < DiffPages->count())
                            DiffPages->setCurrentIndex(Row);
@@ -1126,8 +1152,8 @@ QWidget *CreateSnapshotLabPage() {
       ConnectDiffDoubleClick(DriverDiffTable, DiffCategory::Driver);
       ConnectDiffDoubleClick(CallbackDiffTable, DiffCategory::Callback);
 
-      SlotTable->selectRow(0);
-      DiffViewList->setCurrentRow(0);
+      SlotTabs->setCurrentIndex(0);
+      DiffTabs->setCurrentIndex(0);
       RefreshUiState();
     }
 
@@ -1145,13 +1171,6 @@ QWidget *CreateSnapshotLabPage() {
           2, QHeaderView::ResizeToContents);
       Table->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
       return Table;
-    }
-
-    void InitializeSlotTableRow(int Row, const QString &Name) {
-      for (int Column = 0; Column < SlotTable->columnCount(); ++Column)
-        SlotTable->setItem(Row, Column, new QTableWidgetItem);
-      SlotTable->item(Row, 0)->setText(Name);
-      SlotTable->setRowHeight(Row, KCompactTableRowHeight);
     }
 
     void ConnectDiffDoubleClick(TableWidget *Table, DiffCategory Category) {
@@ -1225,20 +1244,22 @@ QWidget *CreateSnapshotLabPage() {
     }
 
     void UpdateSlotRow(int Row, const std::optional<SnapshotDocument> &Document) {
+      QString Summary;
       if (!Document.has_value()) {
-        SlotTable->item(Row, 1)->setText("-");
-        SlotTable->item(Row, 2)->setText("-");
-        SlotTable->item(Row, 3)->setText("Empty");
-        return;
+        Summary = TranslateText("Empty") + " · " +
+                  TranslateText("Load or capture a snapshot to get started.");
+      } else {
+        const SnapshotDocument &Value = *Document;
+        Summary = QString("%1 · %2 · %3 %4 · %5 %6 · %7 %8")
+            .arg(Value.Source, Value.Meta.CapturedAtUtc)
+            .arg(Value.Processes.size()).arg(TranslateText("Processes"))
+            .arg(Value.Drivers.size()).arg(TranslateText("Drivers"))
+            .arg(Value.Callbacks.size()).arg(TranslateText("Callbacks"));
       }
-      const SnapshotDocument &Value = *Document;
-      SlotTable->item(Row, 1)->setText(Value.Meta.CapturedAtUtc);
-      SlotTable->item(Row, 2)->setText(Value.Source);
-      SlotTable->item(Row, 3)->setText(
-          QString("P:%1 D:%2 C:%3")
-              .arg(Value.Processes.size())
-              .arg(Value.Drivers.size())
-              .arg(Value.Callbacks.size()));
+      if (auto *Tab = SlotTabs->tabItem(Row))
+        Tab->setToolTip(Summary);
+      if (SlotTabs->currentIndex() == Row)
+        SlotDetails->setText(Summary);
     }
 
     void RefreshUiState() {
@@ -1285,7 +1306,7 @@ QWidget *CreateSnapshotLabPage() {
     }
 
     std::optional<SnapshotDocument> SelectedSnapshot() const {
-      const int Row = SlotTable->currentRow();
+      const int Row = SlotTabs->currentIndex();
       if (Row == 0)
         return SnapshotA;
       if (Row == 1)
@@ -1294,7 +1315,7 @@ QWidget *CreateSnapshotLabPage() {
     }
 
     std::optional<SnapshotDocument> *SelectedSnapshotSlot() {
-      const int Row = SlotTable->currentRow();
+      const int Row = SlotTabs->currentIndex();
       if (Row == 0)
         return &SnapshotA;
       if (Row == 1)
@@ -1344,20 +1365,26 @@ QWidget *CreateSnapshotLabPage() {
     void RunBaselineCheck() {
       if (Busy || !Baseline.has_value())
         return;
+      SetBusy("Checking baseline...");
       QPointer<SnapshotLabPage> Page(this);
-      std::thread([Page] {
+      AegisNT::StartBackgroundWork([Page, Before = *Baseline] {
         CaptureResult Result = CaptureSnapshotDocument();
         QMetaObject::invokeMethod(
             qApp,
-            [Page, Result = std::move(Result)]() mutable {
+            [Page, Before, Result = std::move(Result)]() mutable {
               if (!Page)
                 return;
+              Page->ClearBusy();
               Page->LastAutoSnapshot = std::move(Result.Document);
               const SnapshotDiffResult Diff =
-                  BuildDiff(*Page->Baseline, *Page->LastAutoSnapshot);
-              const int Changes = static_cast<int>(Diff.Processes.size() +
+                  BuildDiff(Before, *Page->LastAutoSnapshot);
+              int Changes = static_cast<int>(Diff.Processes.size() +
                                                    Diff.Drivers.size() +
                                                    Diff.Callbacks.size());
+              for (auto I = Diff.CollectionDiffs.begin(); I != Diff.CollectionDiffs.end(); ++I) {
+                const auto D = I.value().toObject();
+                Changes += D.value("added").toArray().size() + D.value("removed").toArray().size() + D.value("modified").toArray().size();
+              }
               if (Changes > 0) {
                 AegisNotifyTray(QString(
                     "Snapshot baseline drift: %1 change(s) detected.")
@@ -1373,11 +1400,11 @@ QWidget *CreateSnapshotLabPage() {
                 Page->StatusLabel->setText(
                     QString("Baseline drift: %1 change(s)").arg(Changes));
               } else {
-                Page->StatusLabel->setText("Baseline check: no drift");
+                Page->StatusLabel->setText(Result.Failures.isEmpty() && Diff.Warnings.isEmpty() ? "Baseline check: no drift" : "Baseline check incomplete; source errors or comparison warnings");
               }
             },
             Qt::QueuedConnection);
-      }).detach();
+      });
     }
 
     void AssignSnapshot(SlotKind Slot, SnapshotDocument Document) {
@@ -1419,7 +1446,7 @@ QWidget *CreateSnapshotLabPage() {
         return;
       SetBusy("Capturing snapshot...");
       QPointer<SnapshotLabPage> Page(this);
-      std::thread([Page, Slot = *Slot] {
+      AegisNT::StartBackgroundWork([Page, Slot = *Slot] {
         CaptureResult Result = CaptureSnapshotDocument();
         QMetaObject::invokeMethod(
             qApp,
@@ -1441,7 +1468,7 @@ QWidget *CreateSnapshotLabPage() {
               }
             },
             Qt::QueuedConnection);
-      }).detach();
+      });
     }
 
     std::optional<SnapshotDocument> *SnapshotFor(SlotKind Slot) {
@@ -1587,6 +1614,7 @@ QWidget *CreateSnapshotLabPage() {
                   static_cast<int>(LastDiff.Drivers.size()));
       AppendStats("Callbacks", LastDiff.CallbackStats,
                   static_cast<int>(LastDiff.Callbacks.size()));
+      Stream << "\nAdditional collection differences\n" << QString::fromUtf8(QJsonDocument(LastDiff.CollectionDiffs).toJson(QJsonDocument::Indented));
       if (!LastDiff.Warnings.isEmpty()) {
         Stream << "\nWarnings\n";
         for (const QString &Warning : LastDiff.Warnings)
@@ -1629,8 +1657,9 @@ QWidget *CreateSnapshotLabPage() {
     PushButton *ClearButton = nullptr;
     IndeterminateProgressRing *ProgressRing = nullptr;
     BodyLabel *StatusLabel = nullptr;
-    TableWidget *SlotTable = nullptr;
-    QListWidget *DiffViewList = nullptr;
+    TabBar *SlotTabs = nullptr;
+    BodyLabel *SlotDetails = nullptr;
+    TabBar *DiffTabs = nullptr;
     QStackedWidget *DiffPages = nullptr;
     TableWidget *ProcessDiffTable = nullptr;
     TableWidget *DriverDiffTable = nullptr;

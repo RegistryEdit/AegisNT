@@ -1,0 +1,46 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{c7a1e4d2-93f5-4b60-8d17-2a9e55c31f84}</ProjectGuid>
+    <RootNamespace>AegisNTDll</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>Makefile</ConfigurationType>
+    <PlatformToolset>v145</PlatformToolset>
+    <UseDebugLibraries>false</UseDebugLibraries>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <PropertyGroup>
+    <OutDir>$(ProjectDir)Bin\Static\</OutDir>
+    <IntDir>$(ProjectDir)out\dll-proj\</IntDir>
+    <NMakeOutput>$(OutDir)AegisNT.dll</NMakeOutput>
+    <!-- 构建/重构建都走静态管线（增量、幂等）：CMake 仅对变化的
+         翻译单元重编，AegisNT.dll 与 AegisNT.exe 一起产出。静态 Qt/
+         QFluent/QWindowKit/OpenSSL 链接由该管线独家维护，避免在
+         MSBuild 里复刻一套易失配的静态链接清单。 -->
+    <NMakeBuildCommandLine>cmd /c ""$(ProjectDir)build_static.cmd" -Stage app"</NMakeBuildCommandLine>
+    <NMakeReBuildCommandLine>cmd /c ""$(ProjectDir)build_static.cmd" -Stage app"</NMakeReBuildCommandLine>
+    <NMakeCleanCommandLine>if exist "$(OutDir)AegisNT.dll" del /q "$(OutDir)AegisNT.dll"</NMakeCleanCommandLine>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="AegisNT.cpp" />
+    <None Include="Source\Core\Runtime\AegisDllEntry.cpp" />
+    <None Include="Source\Core\Runtime\RuntimePaths.cpp" />
+    <None Include="cmake\StaticClient\CMakeLists.txt" />
+    <None Include="build_static.ps1" />
+    <None Include="build_static.cmd" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>

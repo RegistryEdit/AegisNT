@@ -1,6 +1,6 @@
 // ============================================================
 // 控制台窗口生命周期与行式 I/O 实现（Win32）。
-// （unity 包含进 AegisNT.cpp，全局作用域）
+// （合并编译包含进 AegisNT.cpp，全局作用域）
 // ============================================================
 
 #include "TuiConsole.h"
@@ -33,9 +33,9 @@ bool &ConsoleOwned() {
   return Owned;
 }
 
-// The first GUI console is created before stdout capture is installed. A
-// console created after the user closes the window must leave the capture
-// pipes attached to stdout/stderr and only replace the interactive stdin.
+// 首个 GUI 控制台在安装 stdout 捕获前创建。用户关闭窗口后
+// 重新创建控制台时，必须保持 stdout/stderr 与捕获管道的连接，
+// 仅替换交互式 stdin。
 bool &GuiConsoleInitialized() {
   static bool Initialized = false;
   return Initialized;
@@ -104,8 +104,8 @@ int MeasureConsoleCell(char32_t C) {
   std::lock_guard<std::mutex> Lock(Metrics.Mutex);
   if (Metrics.Buffer == INVALID_HANDLE_VALUE) return -1;
   if (const auto It = Metrics.Cache.find(C); It != Metrics.Cache.end()) return It->second;
-  // An inactive buffer inherits the host font. Never switch the visible buffer
-  // or print probe characters into the user's scrollback.
+  // 非活动缓冲区继承宿主字体。绝不切换可见缓冲区，
+  // 也不向用户的滚动历史输出探测字符。
   const auto Sample = QString::fromUcs4(&C, 1).toStdWString();
   const std::wstring Probe = L"x" + Sample + L"x";
   DWORD Written = 0;
@@ -149,8 +149,8 @@ void BindStandardStreams() {
     SavedStdin() = GetStdHandle(STD_INPUT_HANDLE);
   SavedStderr = GetStdHandle(STD_ERROR_HANDLE);
 
-  // The prompt uses WriteConsoleW; shared CRT streams still need to accept
-  // both printf and wprintf from local tools. Do not use Unicode-only modes.
+  // 提示符使用 WriteConsoleW；共享 CRT 流仍需接收本地工具的
+  // printf 和 wprintf 输出。不要使用仅支持 Unicode 的模式。
   FILE *Stream = nullptr;
   freopen_s(&Stream, "CONOUT$", "wb", stdout);
   freopen_s(&Stream, "CONOUT$", "wb", stderr);
@@ -170,8 +170,8 @@ void BindStandardStreams() {
   }
 }
 
-// Used only after the initial GUI stdout/stderr capture is already active.
-// Do not freopen stdout here: that would silently bypass the capture pipe.
+// 仅在初始 GUI stdout/stderr 捕获已启用后使用。
+// 此处不要对 stdout 调用 freopen，否则会静默绕过捕获管道。
 bool BindConsoleInputForGuiReattach() {
   if (!OpenConsoleHandles())
     return false;
@@ -226,7 +226,7 @@ void ConfigureConsoleInputForLineReads() {
   SetConsoleMode(Input, Mode);
 }
 
-} // namespace
+} // 命名空间
 
 bool TuiConsoleAttached() {
   return ConsoleWindow() != nullptr && IsWindow(ConsoleWindow()) != FALSE;
@@ -264,37 +264,84 @@ bool AttachConsoleForGui() {
   return true;
 }
 
+// ---- Windows Terminal 观感对齐（仅作用于本程序 AllocConsole 的独立窗口）----
+// conhost 与 WT 的渲染引擎（GDI vs DirectWrite）和窗口外观（圆角/标签页/
+// 亚克力）是宿主固有的，无法复制；但字体与 16 色调色板可以通过 API 对齐：
+// 1) 字体优先 Cascadia Mono（WT 默认字体，Win11 内置），缺失时回退 Consolas；
+// 2) 16 色调色板复制 WT 默认 Campbell 配色，基础色相与 WT 一致
+//    （TUI 主色已走真彩色 VT，不受调色板影响）。
+bool IsFontInstalled(const wchar_t *Name) {
+  HDC Dc = GetDC(nullptr);
+  if (!Dc)
+    return false;
+  LOGFONTW Pattern{};
+  Pattern.lfCharSet = DEFAULT_CHARSET;
+  wcscpy_s(Pattern.lfFaceName, Name);
+  bool Found = false;
+  EnumFontFamiliesExW(
+      Dc, &Pattern,
+      [](const LOGFONTW *, const TEXTMETRICW *, DWORD, LPARAM Param) -> int {
+        *reinterpret_cast<bool *>(Param) = true;
+        return 0;
+      },
+      reinterpret_cast<LPARAM>(&Found), 0);
+  ReleaseDC(nullptr, Dc);
+  return Found;
+}
+
+void ApplyWindowsTerminalStyle(HANDLE Output) {
+  const wchar_t *Face =
+      IsFontInstalled(L"Cascadia Mono") ? L"Cascadia Mono" : L"Consolas";
+  CONSOLE_FONT_INFOEX Font{};
+  Font.cbSize = sizeof(Font);
+  if (GetCurrentConsoleFontEx(Output, FALSE, &Font)) {
+    Font.dwFontSize = {0, 18};
+    Font.FontFamily = FF_MODERN;
+    Font.FontWeight = FW_NORMAL;
+    wcscpy_s(Font.FaceName, Face);
+    SetCurrentConsoleFontEx(Output, FALSE, &Font);
+  }
+  // WT 默认 Campbell 配色；ColorTable 顺序：
+  // 黑/蓝/绿/青/红/紫/黄/白 + 高亮八色（COLORREF = 0x00BBGGRR）。
+  CONSOLE_SCREEN_BUFFER_INFOEX Info{};
+  Info.cbSize = sizeof(Info);
+  if (GetConsoleScreenBufferInfoEx(Output, &Info)) {
+    static const COLORREF Campbell[16] = {
+        0x000C0C0C, 0x00DA3700, 0x000EA113, 0x00DD963A,
+        0x001F0FC5, 0x00981788, 0x00009CC1, 0x00CCCCCC,
+        0x00767676, 0x00FF783B, 0x000CC616, 0x00D6D661,
+        0x005648E7, 0x009E00B4, 0x00A5F1F9, 0x00F2F2F2,
+    };
+    for (int Index = 0; Index < 16; ++Index)
+      Info.ColorTable[Index] = Campbell[Index];
+    SetConsoleScreenBufferInfoEx(Output, &Info);
+  }
+}
+
 bool AttachConsoleForConsoleOnly(bool ReuseParent) {
   if (GetConsoleWindow() == nullptr) {
-    // A /SUBSYSTEM:WINDOWS executable does not inherit its invoking terminal.
-    // Its parent shell can already be reading another command. Attaching to
-    // that input buffer makes login/commands race cmd.exe (including More?).
-    // Keep the default console independent; borrowing requires an explicit
-    // flag and a caller which waits for this process.
+    // /SUBSYSTEM:WINDOWS 可执行文件不会继承启动它的终端。
+    // 其父 shell 可能已在读取下一条命令。附加到
+    // 该输入缓冲区会使登录/命令输入与 cmd.exe（包括 More? 提示）争用。
+    // 默认保持控制台独立；借用宿主控制台需要显式
+    // 标志，并要求调用方等待此进程结束。
     const bool Attached = ReuseParent && AttachConsole(ATTACH_PARENT_PROCESS);
     if (!Attached && !AllocConsole())
       return false;
-    ConsoleOwned() = true; // We detach on exit; never close the host window.
+    ConsoleOwned() = true; // 退出时仅分离；绝不关闭宿主窗口。
   }
   if (!OpenConsoleHandles())
     return false;
   CaptureOriginalModes();
-  // Capture host modes before enabling VT, UTF-8 or editing keys.
+  // 启用 VT、UTF-8 或编辑按键前，先保存宿主模式。
   BindStandardStreams();
   ConsoleWindow() = GetConsoleWindow();
   if (!ReuseParent) {
-    // A newly allocated classic console otherwise falls back to a CJK raster
-    // font. Consolas ships with Windows; this changes only our private window,
-    // never a reused PowerShell/Windows Terminal font or global console defaults.
-    CONSOLE_FONT_INFOEX Font{};
-    Font.cbSize = sizeof(Font);
-    if (GetCurrentConsoleFontEx(OwnedOutput(), FALSE, &Font)) {
-      Font.dwFontSize = {0, 18};
-      Font.FontFamily = FF_MODERN;
-      Font.FontWeight = FW_NORMAL;
-      wcscpy_s(Font.FaceName, L"Consolas");
-      SetCurrentConsoleFontEx(OwnedOutput(), FALSE, &Font);
-    }
+    // 新分配的经典控制台否则会回退到中日韩点阵字体。
+    // 对齐 Windows Terminal 观感（Cascadia Mono + Campbell 16 色）；此操作
+    // 仅更改本程序的独立窗口，绝不更改复用的 PowerShell/Windows Terminal
+    // 字体或全局控制台默认设置。
+    ApplyWindowsTerminalStyle(OwnedOutput());
   }
   EnableVirtualTerminalOutput();
   if (ConsoleWindow() != nullptr) {
@@ -305,8 +352,8 @@ bool AttachConsoleForConsoleOnly(bool ReuseParent) {
 }
 
 void ReleaseDetachedGuiConsole() {
-  // Called on the GUI thread after CTRL_CLOSE_EVENT detached this process.
-  // Preserve stdout/stderr: in GUI mode they belong to the log-capture pipes.
+  // CTRL_CLOSE_EVENT 使此进程分离后，在 GUI 线程调用。
+  // 保留 stdout/stderr：在 GUI 模式下，它们属于日志捕获管道。
   if (GetConsoleWindow() != nullptr)
     return;
   ResetConsoleMetrics();
@@ -340,7 +387,7 @@ int &SavedStdoutFd() {
   static int Fd = -1;
   return Fd;
 }
-} // namespace
+} // 命名空间
 
 void BindStdoutToConsole() {
   // 提示符输出走 OwnedOutput()；这里同步接管 STD 句柄与 CRT stdout，
@@ -394,8 +441,8 @@ void ShowConsoleWindow(bool Show) {
 }
 
 void WriteConsoleText(const char *Data, size_t Size) {
-  // Interactive output uses CONOUT$ directly, independently of CRT capture.
-  // ConPTY exposes a non-visible HWND. Visibility is not an output capability.
+  // 交互输出直接使用 CONOUT$，独立于 CRT 捕获。
+  // ConPTY 暴露的 HWND 不可见。可见性不代表输出能力。
   if (Data == nullptr || Size == 0)
     return;
   if (ActiveOutputCapture) {
@@ -444,8 +491,8 @@ void WriteConsoleText(const char *Data, size_t Size) {
   };
   if (Mode == TerminalColorMode::TrueColor) {
     Write(std::string_view(Data, Size));
-    // Every writer call is a self-contained fragment. Reset even if its caller
-    // omitted a trailing reset; restore the host's original background/flags.
+    // 每次写入调用都是独立片段。即使调用方省略末尾重置，
+    // 也应执行重置，恢复宿主原来的背景色和标志。
     if (std::string_view(Data, Size).find('\x1b') != std::string_view::npos) Write("\x1b[0m");
   } else {
     VisitTerminalStyles(std::string_view(Data, Size), [&](std::string_view Text) {
@@ -488,9 +535,9 @@ TerminalColorMode GetTerminalColorMode() {
   GetClassNameW(GetConsoleWindow(), ClassName, 64);
   const bool Classic = std::wcscmp(ClassName, L"ConsoleWindowClass") == 0;
   const bool Pseudo = std::wcscmp(ClassName, L"PseudoConsoleWindow") == 0;
-  // A new standalone conhost inherits WT_SESSION from its parent shell. Its
-  // real window class wins over inherited environment hints. Hidden conhost
-  // windows remain classic; visibility is never used as a capability test.
+  // 新的独立 conhost 会从父 shell 继承 WT_SESSION。其真实窗口类
+  // 优先于继承的环境提示。隐藏的 conhost 窗口仍属于经典控制台；
+  // 绝不使用可见性判断功能支持情况。
   return SelectTerminalColorMode(Console, (Mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0,
       Pseudo, !Classic && AdvertisesTrueColor(), NoColor);
 }
@@ -562,7 +609,7 @@ HANDLE ConsoleInterruptEvent() {
   static HANDLE Event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
   return Event;
 }
-} // namespace
+} // 命名空间
 
 bool ConsoleInputEnded() { return InputEnded; }
 
@@ -573,9 +620,9 @@ void ClearConsoleScreen() {
   CONSOLE_SCREEN_BUFFER_INFO Info{};
   if (!GetConsoleScreenBufferInfo(OwnedOutput(), &Info))
     return;
-  // Viewport-only wipe: `clear` and Ctrl+L keep scrollback so earlier output
-  // stays selectable/copyable. Region fill instead of CSI 2J because conhost
-  // does not implement that erase; FillConsoleOutput* works on every host.
+  // 仅清空视口：`clear` 和 Ctrl+L 保留滚动历史，使早先输出
+  // 仍可选择和复制。使用区域填充而非 CSI 2J，因为 conhost
+  // 未实现该清除操作；FillConsoleOutput* 可用于所有宿主。
   const SHORT Top = Info.srWindow.Top;
   const DWORD Cells =
       static_cast<DWORD>(Info.dwSize.X) * (Info.srWindow.Bottom - Top + 1);
@@ -637,9 +684,9 @@ bool ReadConsoleLine(const char *Prompt, bool Echo, std::string &Line,
   std::string Draft;
   std::vector<std::string> Matches;
   size_t MatchIndex = 0;
-  bool Listed = false;      // Candidates shown; Tab/Shift+Tab now cycle them.
-  bool HistorySearch = false; // ↑/↓ filter history by the typed prefix.
-  std::string LastKill;       // Last Ctrl+W/U/K/Delete cut, yanked by Ctrl+Y.
+  bool Listed = false;      // 候选项已显示；现在可用 Tab/Shift+Tab 循环选择。
+  bool HistorySearch = false; // ↑/↓ 按已输入的前缀筛选历史记录。
+  std::string LastKill;       // 最近一次 Ctrl+W/U/K/Delete 剪切的内容，可用 Ctrl+Y 恢复。
   wchar_t HighSurrogate = 0;
   const auto Render = [&](bool Hints = true) {
     GetConsoleScreenBufferInfo(OwnedOutput(), &Info);
@@ -704,7 +751,7 @@ bool ReadConsoleLine(const char *Prompt, bool Echo, std::string &Line,
     }
     INPUT_RECORD Record{};
     DWORD Read = 0;
-    // One record at a time keeps pasted lines queued for subsequent prompts.
+    // 每次读取一条记录，使粘贴的后续行留在队列中供下一个提示符读取。
     if (!ReadConsoleInputW(Input, &Record, 1, &Read) || !Read) {
       InputEnded = true;
       return false;
@@ -713,7 +760,7 @@ bool ReadConsoleLine(const char *Prompt, bool Echo, std::string &Line,
       continue;
     const auto &Key = Record.Event.KeyEvent;
     const wchar_t Char = Key.uChar.UnicodeChar;
-    // Treat pasted CRLF as one Enter, including across prompt/thread changes.
+    // 将粘贴的 CRLF 视为一次回车，即使跨越提示符或线程切换也如此。
     if (Char == L'\n' && IgnorePastedLf.exchange(false))
       continue;
     if (Char != L'\0')
@@ -762,7 +809,7 @@ bool ReadConsoleLine(const char *Prompt, bool Echo, std::string &Line,
         Editor.Cursor = 0;
       else if (Key.wVirtualKeyCode == VK_END || Char == 5)
         Editor.Cursor = Editor.Text.size();
-      else if (Char == 2) // Ctrl+B / Ctrl+F: readline character motion.
+      else if (Char == 2) // Ctrl+B / Ctrl+F：按 readline 方式逐字符移动。
         Editor.Left();
       else if (Char == 6)
         Editor.Right();
@@ -780,12 +827,12 @@ bool ReadConsoleLine(const char *Prompt, bool Echo, std::string &Line,
         LastKill = TerminalUtf8(Editor.Text.substr(0, Editor.Cursor));
         Editor.Text.erase(0, Editor.Cursor);
         Editor.Cursor = 0;
-      } else if (Char == 11) { // Ctrl+K: kill to end of line.
+      } else if (Char == 11) { // Ctrl+K：剪切至行尾。
         LastKill = TerminalUtf8(Editor.Text.substr(Editor.Cursor));
         Editor.Text.erase(Editor.Cursor);
-      } else if (Char == 25) { // Ctrl+Y: yank the last kill.
+      } else if (Char == 25) { // Ctrl+Y：恢复上次剪切的内容。
         Editor.InsertText(LastKill);
-      } else if (Char == 22) { // Ctrl+V: paste clipboard text in place.
+      } else if (Char == 22) { // Ctrl+V：在当前位置粘贴剪贴板文本。
         if (OpenClipboard(nullptr)) {
           std::string Pasted;
           if (const HANDLE Data = GetClipboardData(CF_UNICODETEXT)) {
@@ -795,7 +842,7 @@ bool ReadConsoleLine(const char *Prompt, bool Echo, std::string &Line,
               Flat.reserve(std::min<size_t>(16384, wcslen(Wide)));
               for (const wchar_t *P = Wide;
                    *P && Flat.size() < 16384; ++P) {
-                // Commands are single-line; flatten pasted newlines/tabs.
+                // 命令仅占一行；将粘贴的换行和制表符展开为空格。
                 Flat += (*P == L'\r' || *P == L'\n' || *P == L'\t') ? L' ' : *P;
               }
               GlobalUnlock(Data);
@@ -822,8 +869,8 @@ bool ReadConsoleLine(const char *Prompt, bool Echo, std::string &Line,
       } else if ((Key.wVirtualKeyCode == VK_NEXT ||
                   Key.wVirtualKeyCode == VK_PRIOR) &&
                  Echo && Options.ControlPaging && Editor.Text.empty()) {
-        // Empty prompt: page keys dispatch prev-page/next-page directly.
-        // Auto-submitted lines skip history, like shell control keys.
+        // 提示符输入为空时，翻页键直接分派 prev-page/next-page。
+        // 自动提交的行不写入历史记录，与 shell 控制键一致。
         const char *Command = Key.wVirtualKeyCode == VK_NEXT ? "next-page"
                                                             : "prev-page";
         Render(false);
@@ -837,8 +884,8 @@ bool ReadConsoleLine(const char *Prompt, bool Echo, std::string &Line,
         auto &History = *Options.History;
         if (HistoryIndex == History.size())
           Draft = TerminalUtf8(Editor.Text);
-        // Typed text turns ↑/↓ into a prefix history search (PSReadLine
-        // style); empty input keeps the classic full-history walk.
+        // 输入文本后，↑/↓ 改为按前缀搜索历史（PSReadLine
+        // 风格）；输入为空时保持经典的完整历史遍历方式。
         if (HistoryIndex == History.size() && !Draft.empty())
           HistorySearch = true;
         if (HistorySearch && !Draft.empty()) {
@@ -855,7 +902,7 @@ bool ReadConsoleLine(const char *Prompt, bool Echo, std::string &Line,
             for (size_t Step = HistoryIndex + 1; Step <= History.size(); ++Step) {
               if (Step == History.size()) {
                 HistoryIndex = Step;
-                Editor.Set(Draft); // Past the newest match: restore the draft.
+                Editor.Set(Draft); // 越过最新匹配项时，恢复草稿。
                 break;
               }
               if (LowerAscii(History[Step]).rfind(Needle, 0) == 0) {
@@ -882,13 +929,13 @@ bool ReadConsoleLine(const char *Prompt, bool Echo, std::string &Line,
           MatchIndex = 0;
           if (Matches.empty()) continue;
           if (Matches.size() == 1) {
-            Editor.Set(Matches.front() + " "); // Unique: complete plus space.
+            Editor.Set(Matches.front() + " "); // 仅一个候选项：完成补全并追加空格。
             Matches.clear();
             continue;
           }
           const auto Common = TerminalCommonPrefix(Matches);
           if (TerminalWidth(Common) > TerminalWidth(Prefix)) {
-            Editor.Set(Common); // First Tab only extends to the common prefix.
+            Editor.Set(Common); // 首次按 Tab 仅补全公共前缀。
             continue;
           }
           Listed = true;
@@ -910,7 +957,7 @@ bool ReadConsoleLine(const char *Prompt, bool Echo, std::string &Line,
           LastWidth = 0;
         }
         if (Matches.empty()) continue;
-        if (Shift) // Shift+Tab walks the candidates backwards.
+        if (Shift) // Shift+Tab 反向遍历候选项。
           MatchIndex = MatchIndex ? MatchIndex - 1 : Matches.size() - 1;
         Editor.Set(Matches[(MatchIndex++) % Matches.size()]);
       } else if (QChar::isHighSurrogate(Char)) {
@@ -930,7 +977,7 @@ bool ReadConsoleLine(const char *Prompt, bool Echo, std::string &Line,
 
 void RestoreConsole() {
   ResetConsoleMetrics();
-  // Restore the actual console handles, not redirected/inherited std handles.
+  // 恢复真实控制台句柄，而非重定向或继承的标准句柄。
   if (OwnedOutput() != INVALID_HANDLE_VALUE)
     SetConsoleMode(OwnedOutput(), OriginalOutputMode());
   if (OwnedInput() != INVALID_HANDLE_VALUE)
@@ -964,4 +1011,4 @@ void RestoreConsole() {
   ConsoleOwned() = false;
 }
 
-} // namespace AegisNT::Tui
+} // 命名空间 AegisNT::Tui

@@ -10,18 +10,19 @@
 // 回到 UI 线程；页面自身只持有表格/光标等前端状态。
 //
 // 说明：所有页面类与本地助手都放在 AegisNT::Tui::ModPages 内，避免与
-// 其他 TuiPages*.cpp 的匿名命名空间助手重名（unity 构建下同一 TU）。
+// 其他 TuiPages*.cpp 的匿名命名空间助手重名（合并编译构建下同一 TU）。
 // ============================================================
 
 #include "TuiAsync.h"
+#include "../../Platform/ChatProtocol.h"
 #include "TuiPages.h"
 #include "TuiSync.h"
 
 namespace AegisNT::Tui {
 namespace ModPages {
 
-// 本文件运行在 namespace AegisNT::Tui 内，无限定名 `ModuleEntry` 会先命中
-// AegisNT 里同名（但不同）的类型；显式引入 unity TU 里的文件作用域类型，
+// 本文件运行在命名空间 AegisNT::Tui 内，无限定名 `ModuleEntry` 会先命中
+// AegisNT 里同名（但不同）的类型；显式引入合并编译 TU 里的文件作用域类型，
 // 让 DllModules / FindDllModule / LoadModuleInstance / ModulesByCategory
 // 这些助手与别名指向同一个类型。
 using ::ModuleEntry;
@@ -141,7 +142,7 @@ public:
   }
 
   void OnEnter() override {
-    // `use` / `refresh`：首次进入拉主机列表并重扫 payload 模块，
+    // `use` / `refresh`：首次进入拉主机列表并重扫负载模块，
     // 之后只重扫模块（静默，保留当前选择）。
     if (!Loaded_) {
       Loaded_ = true;
@@ -673,7 +674,7 @@ private:
   void AddHostEntry(const QString &Host, const QString &Port,
                     const QString &Password) {
     // PayloadShellCreateSession 需要 QListWidgetItem；TUI 没有 QListWidget，
-    // 因此用一个独立的 item 仅承载角色数据（与 GUI 的角色键完全一致），
+    // 因此用一个独立的条目仅承载角色数据（与 GUI 的角色键完全一致），
     // 其余握手/加密帧逻辑仍走 .inc 的同一套实现。
     auto *Item = new QListWidgetItem;
     const auto Session =
@@ -1175,7 +1176,7 @@ private:
 
   static QString DataSubdirectory(const QString &Name) {
     const QString Directory =
-        QDir(QCoreApplication::applicationDirPath()).filePath("Data/" + Name);
+        QDir(AegisRuntimeDirPath()).filePath("Data/" + Name);
     QDir().mkpath(Directory);
     return Directory;
   }
@@ -2243,7 +2244,7 @@ private:
 };
 
 // ------------------------------------------------------------
-// 14 · Chat —— 聊天客户端（协议复用 Server/ChatProtocol.h）
+// 14 · Chat —— 聊天客户端（协议复用 Platform/ChatProtocol.h）
 // ------------------------------------------------------------
 
 struct ChatShared {
@@ -2415,10 +2416,8 @@ private:
   }
 
   std::string ServerText() const {
-    const QString Host =
-        ConfigurationValue("Chat", "ServerIP", "127.0.0.1").toString();
-    const QString Port =
-        ConfigurationValue("Chat", "ServerPort", "1145").toString();
+    const QString Host = AegisNT::ServerEndpoints::ChatHost();
+    const quint16 Port = AegisNT::ServerEndpoints::ChatPort();
     const QString Display =
         Account.UserName.isEmpty()
             ? QString("-")
@@ -2426,7 +2425,7 @@ private:
                    ? Account.UserName
                    : QString("[%1]%2").arg(Account.Title.trimmed(),
                                            Account.UserName));
-    return U8(QString("%1:%2 | User: %3").arg(Host, Port, Display));
+    return U8(QString("%1:%2 | User: %3").arg(Host).arg(Port).arg(Display));
   }
 
   std::string OnlineUsersText() const {
@@ -2554,14 +2553,8 @@ private:
       Shared_->Socket = new QTcpSocket();
       WireSocket();
     }
-    bool PortValid = false;
-    quint16 Port = ConfigurationValue("Chat", "ServerPort", "1145")
-                       .toString()
-                       .toUShort(&PortValid);
-    if (!PortValid || Port == 0)
-      Port = 1145;
-    const QString Host =
-        ConfigurationValue("Chat", "ServerIP", "127.0.0.1").toString();
+    const QString Host = AegisNT::ServerEndpoints::ChatHost();
+    const quint16 Port = AegisNT::ServerEndpoints::ChatPort();
     Shared_->ClientName = Account.UserName.trimmed();
     Shared_->ConnectionLabel = "Connecting";
     ChatAppend(QString("[System] Connecting to %1:%2 as %3")
@@ -3861,7 +3854,7 @@ private:
         const std::string SlotLetter =
             Kind == SnapshotModel::SlotKind::B ? "b" : "a";
         PromptPath(*Dialogs, "Save Snapshot JSON", "JSON path",
-                   QDir(QCoreApplication::applicationDirPath())
+                   QDir(AegisRuntimeDirPath())
                        .filePath(DefaultName),
                    [this, SlotLetter](QString Value) {
                      SaveJson({SlotLetter, U8(Value)});
@@ -4150,7 +4143,7 @@ private:
   TuiTable Diff_;
 };
 
-} // namespace ModPages
+} // 命名空间 ModPages
 
 // ------------------------------------------------------------
 // 工厂（索引与 PageDefinitions()/CreatePageBody 一致）
@@ -4184,4 +4177,4 @@ std::unique_ptr<TuiPage> MakeSnapshotPage(int Index) {
   return std::make_unique<ModPages::SnapshotPage>(Index);
 }
 
-} // namespace AegisNT::Tui
+} // 命名空间 AegisNT::Tui

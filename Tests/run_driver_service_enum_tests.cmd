@@ -1,6 +1,6 @@
 @echo off
 setlocal
-rem Override these paths when using a different Visual Studio / Qt installation.
+rem 使用其他 Visual Studio / Qt 安装时，请覆盖这些路径。
 if not defined VCVARS64 set "VCVARS64=D:\Visual Studio\VC\Auxiliary\Build\vcvars64.bat"
 if not defined QTDIR set "QTDIR=D:\Qt\6.7.3\msvc2022_64"
 call "%VCVARS64%" >nul

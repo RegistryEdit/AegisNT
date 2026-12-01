@@ -1,0 +1,87 @@
+cmake_minimum_required(VERSION 3.20)
+project(AegisNTServers LANGUAGES CXX)
+
+option(AEGISNT_BUILD_LICENSE_SERVER "Build the combined HTTP and TCP server" ON)
+option(AEGISNT_STATIC_LINUX "Link Linux servers and dependencies statically with musl" OFF)
+
+if(AEGISNT_STATIC_LINUX)
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        message(FATAL_ERROR "AEGISNT_STATIC_LINUX requires a Linux musl toolchain")
+    endif()
+    set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build dependencies statically" FORCE)
+    set(CMAKE_FIND_LIBRARY_SUFFIXES .a)
+    set(OPENSSL_USE_STATIC_LIBS TRUE)
+    set(BROTLI_USE_STATIC_LIBS TRUE)
+    set(CURL_USE_STATIC_LIBS TRUE)
+    add_link_options(-static)
+endif()
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+if(MSVC)
+    add_compile_options(/utf-8)
+endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(CMAKE_INSTALL_RPATH "$ORIGIN/../lib")
+    add_link_options("-Wl,--disable-new-dtags")
+endif()
+find_package(Threads REQUIRED)
+
+if(AEGISNT_BUILD_LICENSE_SERVER)
+    find_package(OpenSSL REQUIRED)
+    find_package(SQLite3 REQUIRED)
+    find_package(nlohmann_json CONFIG REQUIRED)
+    if(AEGISNT_STATIC_LINUX)
+        include(FetchContent)
+        set(HTTPLIB_COMPILE OFF CACHE BOOL "Use the header-only HTTP library" FORCE)
+        set(HTTPLIB_INSTALL OFF CACHE BOOL "Do not install HTTP library development files" FORCE)
+        FetchContent_Declare(httplib
+            URL https://codeload.github.com/yhirose/cpp-httplib/tar.gz/refs/tags/v0.14.3
+            URL_HASH SHA256=dcf6486d9030937636d8a4f820ca9531808fd7edb283893dddbaa05f99357e63
+        )
+        FetchContent_MakeAvailable(httplib)
+    else()
+        find_package(httplib CONFIG QUIET)
+    endif()
+    if(NOT TARGET httplib::httplib)
+        find_package(PkgConfig REQUIRED)
+        pkg_check_modules(HTTPLIB REQUIRED IMPORTED_TARGET cpp-httplib)
+        add_library(httplib::httplib ALIAS PkgConfig::HTTPLIB)
+    endif()
+
+    find_package(cpr CONFIG QUIET)
+    if(NOT TARGET cpr::cpr)
+        include(FetchContent)
+        set(CPR_USE_SYSTEM_CURL ON CACHE BOOL "Use the system libcurl" FORCE)
+        set(CPR_BUILD_TESTS OFF CACHE BOOL "Disable CPR tests" FORCE)
+        set(CPR_BUILD_TESTS_SSL OFF CACHE BOOL "Disable CPR SSL tests" FORCE)
+        set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build fetched dependencies statically")
+        FetchContent_Declare(cpr
+            URL https://codeload.github.com/libcpr/cpr/tar.gz/refs/tags/1.10.5
+            URL_HASH SHA256=c8590568996cea918d7cf7ec6845d954b9b95ab2c4980b365f582a665dea08d8
+        )
+        FetchContent_MakeAvailable(cpr)
+    endif()
+
+    add_executable(LicenseServer LicenseServer/LicenseServer.cpp LicenseServer/ChatServer.cpp)
+    target_link_libraries(LicenseServer PRIVATE
+        Threads::Threads OpenSSL::Crypto SQLite::SQLite3
+        nlohmann_json::nlohmann_json httplib::httplib cpr::cpr
+    )
+    if(AEGISNT_STATIC_LINUX)
+        # Include libcurl's private dependencies in the static link as well.
+        find_package(PkgConfig REQUIRED)
+        pkg_check_modules(STATIC_CURL REQUIRED libcurl)
+        target_link_directories(LicenseServer PRIVATE ${STATIC_CURL_STATIC_LIBRARY_DIRS})
+        target_link_libraries(LicenseServer PRIVATE ${STATIC_CURL_STATIC_LIBRARIES})
+        target_link_options(LicenseServer PRIVATE ${STATIC_CURL_STATIC_LDFLAGS_OTHER})
+    endif()
+    if(WIN32)
+        target_compile_definitions(LicenseServer PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+        target_link_libraries(LicenseServer PRIVATE ws2_32)
+    endif()
+    configure_file(LicenseServer/UpdateConfig.json UpdateConfig.json COPYONLY)
+    install(TARGETS LicenseServer RUNTIME DESTINATION bin COMPONENT AegisNTServers)
+    install(FILES LicenseServer/UpdateConfig.json DESTINATION bin COMPONENT AegisNTServers)
+endif()

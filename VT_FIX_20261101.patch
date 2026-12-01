@@ -1,0 +1,700 @@
+--- a/Drivers/Ring0Core/Impl/AegisCore/Vt/VtCore.cpp
++++ b/Drivers/Ring0Core/Impl/AegisCore/Vt/VtCore.cpp
+@@ -4,9 +4,8 @@
+    与参考实现 D:/TinyVT/EptHook/BlogVT 的关键差异：
+      - 关机通道用 VMXOFF 触发的 exit 26，不用 VMCALL 超调用：关机时不需要
+        任何"超调用号"约定，且 VMXOFF 在客体里必定产生 exit。
+-     - FS/GS/KERNEL_GS base 走 VMCS MSR load/store 列表。参考实现只在
+-       初始化时填一次 GuestFsBase/GuestGsBase，客体切换用户线程后即陈旧；
+-       swapgs 更完全不写 MSR。
++     - FS/GS base 由 VMCS guest-state 自动保存和恢复。MSR bitmap 放行
++       普通 MSR 访问，避免在 root 中错误模拟 guest 的 FS/GS 写入。
+      - GDTR/IDTR limit 在关机路径逐核恢复（VM-exit 会把它改成 0xFFFF）。
+ 
+    依赖（Driver.cpp 顺序）：VtEpt.cpp（EPT 原语）、VtIa32.h、VtAsm.h。 */
+@@ -70,15 +69,9 @@
+     __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+ }
+ 
+-/*
+-   VMX capability MSR 的低/高 32 位分别描述“允许为 0”和“允许为 1”的
+-   控制位。Intel 规定的合成顺序是：先把允许为 0 的位置 1，再用高半部
+-   清掉不允许为 1 的位，即 (requested | low) & high。
+-
+-   旧代码把两个半部反过来组合成 (requested & high) | low。这会把
+-   capability MSR 中仅允许为 0 的位写成 1，导致 VMLAUNCH 失败并返回
+-   VM-instruction error 7 (invalid VM-entry control fields)。
+-*/
++/* Low dword: must-be-one bits. High dword: may-be-one bits.
++   For valid capability MSRs low is a subset of high, so the two common
++   adjustment orderings are equivalent; that was not the error-7 cause. */
+ static ULONG
+ VmxAdjust(_In_ ULONG Msr, _In_ ULONG Ctl)
+ {
+@@ -119,11 +112,7 @@
+ static BOOLEAN
+ VmIsCanonicalAddress(_In_ ULONG64 Address)
+ {
+-    int Regs[4] = { 0 };
+-    __cpuidex(Regs, 0x80000008, 0);
+-    ULONG Bits = (ULONG)((Regs[0] >> 8) & 0xFF);
+-    if (Bits < 48) Bits = 48;
+-    if (Bits >= 64) return TRUE;
++    const ULONG Bits = (__readcr4() & (1ull << 12)) ? 57u : 48u;
+ 
+     const ULONG64 SignBit = 1ULL << (Bits - 1);
+     const ULONG64 UpperMask = ~((1ULL << Bits) - 1ULL);
+@@ -149,8 +138,8 @@
+     }
+     __except (EXCEPTION_EXECUTE_HANDLER) { return FALSE; }
+ 
+-    ULONG64 Lim = ((Entry >> 16) & 0x0F) | (Entry & 0xFFFF);
+-    if (Entry & (1ULL << 23))              /* G = 1：4KB 粒度 */
++    ULONG64 Lim = ((Entry >> 32) & 0xF0000) | (Entry & 0xFFFF);
++    if (Entry & (1ULL << 55))              /* descriptor G bit */
+         Lim = (Lim << 12) | 0xFFF;
+     *Limit = (ULONG)Lim;
+     return TRUE;
+@@ -169,8 +158,7 @@
+     {
+         RtlCopyMemory(&Entry, (PVOID)DescriptorAddress, sizeof(Entry));
+         /* TSS/LDT descriptors are 16 bytes in long mode. Their upper base
+-           dword lives in the second qword; omitting it produces a truncated,
+-           non-canonical Host TR base and VM-entry error 7. */
++           dword lives in the second qword; omitting it truncates the base. */
+         if ((Entry & (1ULL << 44)) == 0)
+             RtlCopyMemory(&EntryHi, (PVOID)(DescriptorAddress + 8), sizeof(EntryHi));
+     }
+@@ -182,7 +170,7 @@
+     return Base;
+ }
+ 
+-/* 段访问权：LAR 取高 16 位，清保留位 11:12；选择子为 0 → unusable(bit16)。 */
++/* VMCS AR: access byte at 7:0, AVL/L/DB/G at 15:12, unusable at 16. */
+ static ULONG
+ VmGetSegmentAr(_In_ ULONG64 GdtBase, _In_ USHORT Selector)
+ {
+@@ -201,21 +189,19 @@
+     }
+ 
+     /* VMCS access-rights layout is the descriptor access byte in bits 7:0,
+-       descriptor flags AVL/L/DB/G in bits 8:11, and unusable in bit 16. */
++       descriptor flags AVL/L/DB/G in bits 15:12, and unusable in bit 16. */
+     const ULONG Access = (ULONG)((Entry >> 40) & 0xFF);
+     const ULONG Flags  = (ULONG)((Entry >> 52) & 0x0F);
+-    return Access | (Flags << 8);
++    return Access | (Flags << 12);
+ }
+ 
+ static USHORT
+-VmHostSelector(_In_ USHORT Selector, _In_ BOOLEAN Required)
++VmHostSelector(_In_ USHORT Selector)
+ {
+     /* Host selectors must be RPL0, point into the GDT, and be 8-byte aligned.
+        FS/GS/DS/ES may legally be null in 64-bit host mode. */
+-    if (Selector == 0)
+-        return Required ? 0 : 0;
+-    if ((Selector & 7) != 0 || (Selector & 4) != 0)
+-        return Required ? 0 : 0;
++    if ((Selector & 7) != 0)
++        return 0;
+     return (USHORT)(Selector & 0xFFF8);
+ }
+ 
+@@ -229,17 +215,17 @@
+     case 3:  return "VMCLEAR-on-VMXON";
+     case 4:  return "VMLAUNCH-non-clear-VMCS";
+     case 5:  return "VMRESUME-non-launched-VMCS";
+-    case 6:  return "VM-entry-invalid-control-fields";
+-    case 7:  return "VM-entry-invalid-host-state";
+-    case 8:  return "VM-entry-invalid-guest-state";
++    case 6:  return "VMRESUME-after-VMXOFF";
++    case 7:  return "VM-entry-invalid-control-fields";
++    case 8:  return "VM-entry-invalid-host-state";
+     case 9:  return "VMPTRLD-invalid-physical";
+     case 10: return "VMPTRLD-on-VMXON";
+     case 11: return "VMPTRLD-wrong-revision";
+     case 12: return "VMREAD/VMWRITE-unsupported-component";
+     case 13: return "VMWRITE-read-only-component";
+-    case 14: return "VMWRITE-invalid-component";
+-    case 15: return "VMXON-invalid-physical";
+-    case 16: return "VMXON-in-VMX-root";
++    case 15: return "VMXON-in-VMX-root";
++    case 16: return "VM-entry-invalid-executive-VMCS-pointer";
++    case 28: return "INVEPT/INVVPID-invalid-operand";
+     default: return "unknown";
+     }
+ }
+@@ -263,6 +249,22 @@
+ static NTSTATUS
+ VmInitVmcs(_In_ PVT_CPU Cpu, _In_ PVOID GuestStack, _In_ PVOID GuestResumeRip)
+ {
++    // Initialization must stop on any failed write or mismatched readback.
++    // Keep this state per invocation: startup runs concurrently on all CPUs.
++    BOOLEAN FieldsValid = TRUE;
++    auto VmWr = [&FieldsValid](ULONG Field, ULONG64 Value) -> BOOLEAN
++    {
++        ULONG64 Actual = 0;
++        if (!::VmWr(Field, Value) ||
++            __vmx_vmread((size_t)Field, (size_t*)&Actual) != 0 || Actual != Value)
++        {
++            LogMessage("[VT] VMCS verification failed field=0x%04X expected=0x%llX actual=0x%llX\n",
++                Field, Value, Actual);
++            FieldsValid = FALSE;
++            return FALSE;
++        }
++        return TRUE;
++    };
+     const ULONG64 Basic = VmReadMsr(VT_MSR_VMX_BASIC);
+ 
+     /* capability hint 优先用 TRUE_* MSR */
+@@ -274,17 +276,52 @@
+ 
+     /* --- 控制域 --- */
+     const ULONG PinControls = VmxAdjust(MsrPin, 0);
+-    /* Start with the smallest control set needed by the EPT path. Optional
+-       exits/MSR state are deliberately left disabled until the basic VMCS
+-       can launch on the host. */
++    // The running OS has already observed native CPUID. Keep its advertised
++    // instruction set available in non-root, or reject this CPU before launch.
++    ULONG RequiredProc2 = VT_PROCBASED2_ENABLE_EPT;
++    int Features[4] = {};
++    __cpuidex(Features, (int)0x80000000u, 0);
++    if ((ULONG)Features[0] >= 0x80000001u)
++    {
++        __cpuidex(Features, (int)0x80000001u, 0);
++        if (Features[3] & (1u << 27))
++            RequiredProc2 |= VT_PROCBASED2_ENABLE_RDTSCP;
++    }
++    __cpuidex(Features, 0, 0);
++    const ULONG MaxBasicLeaf = (ULONG)Features[0];
++    if (MaxBasicLeaf >= 7)
++    {
++        __cpuidex(Features, 7, 0);
++        if (Features[1] & (1u << 10))
++            RequiredProc2 |= VT_PROCBASED2_ENABLE_INVPCID;
++    }
++    if (MaxBasicLeaf >= 0xD)
++    {
++        __cpuidex(Features, 0xD, 1);
++        if (Features[0] & (1u << 3))
++            RequiredProc2 |= VT_PROCBASED2_ENABLE_XSAVES_XRSTORS;
++    }
+     const ULONG ProcControls = VmxAdjust(MsrProc,
+-        VT_PROCBASED_ACTIVATE_SECONDARY);
++        VT_PROCBASED_ACTIVATE_SECONDARY | VT_PROCBASED_USE_MSR_BITMAPS);
+     const ULONG Proc2Controls = VmxAdjust(VT_MSR_VMX_PROCBASED_CTLS2,
+-        VT_PROCBASED2_ENABLE_EPT);
++        RequiredProc2);
+     const ULONG EntryControls = VmxAdjust(MsrEntry,
+         VT_ENTRY_IA32E_MODE_GUEST);
+     const ULONG ExitControls = VmxAdjust(MsrExit,
+         VT_EXIT_HOST_ADDRESS_SPACE_SIZE);
++
++    // Bit 9 is host address-space size; bit 20 is SAVE_IA32_EFER.
++    // An IA-32e guest with a 32-bit host is an invalid control combination.
++    if ((ExitControls & (1u << 9)) == 0 ||
++        (EntryControls & (1u << 9)) == 0 ||
++        (ProcControls & VT_PROCBASED_ACTIVATE_SECONDARY) == 0 ||
++        (ProcControls & VT_PROCBASED_USE_MSR_BITMAPS) == 0 ||
++        (Proc2Controls & RequiredProc2) != RequiredProc2)
++    {
++        Cpu->FailStatus = STATUS_NOT_SUPPORTED;
++        LogMessage("[VT] required VMX controls unavailable\n");
++        return Cpu->FailStatus;
++    }
+ 
+     VmWr(VT_VMCS_PINBASED_CTLS, PinControls);
+     VmWr(VT_VMCS_PROCBASED_CTLS, ProcControls);
+@@ -298,9 +335,19 @@
+     VmWr(VT_VMCS_EXCEPTION_BITMAP, 0);
+     VmWr(VT_VMCS_CR3_TARGET_COUNT, 0);
+     VmWr(VT_VMCS_TPR_THRESHOLD, 0);
+-
+-    /* The minimal profile does not request MSR bitmap exits. Keep the field
+-       zero unless the capability MSR forces that control on. */
++    VmWr(VT_VMCS_ENTRY_INTR_INFO, 0);
++    VmWr(VT_VMCS_GUEST_INTERRUPTIBILITY, 0);
++    VmWr(VT_VMCS_GUEST_ACTIVITY_STATE, 0);
++    VmWr(VT_VMCS_GUEST_PENDING_DEBUG, 0);
++    VmWr(VT_VMCS_CR0_GUEST_HOST_MASK, 0);
++    VmWr(VT_VMCS_CR4_GUEST_HOST_MASK, 0);
++    VmWr(VT_VMCS_CR0_READ_SHADOW, 0);
++    VmWr(VT_VMCS_CR4_READ_SHADOW, 0);
++    if (Proc2Controls & VT_PROCBASED2_ENABLE_XSAVES_XRSTORS)
++        VmWr(VT_VMCS_XSS_EXIT_BITMAP, 0);
++
++    /* A zero bitmap allows normal MSRs (including FS/GS) to run in guest.
++       With the bitmap control disabled, ALL RDMSR/WRMSR instructions exit. */
+     ULONG64 MsrBitmapPa = 0;
+     if ((ProcControls & VT_PROCBASED_USE_MSR_BITMAPS) != 0)
+     {
+@@ -315,6 +362,8 @@
+     /* No VM-exit/VM-entry MSR list is required by the minimal profile. */
+     VmWr(VT_VMCS_EXIT_MSR_STORE_CNT, 0);
+     VmWr(VT_VMCS_EXIT_MSR_STORE_ADDR, 0);
++    VmWr(VT_VMCS_EXIT_MSR_LOAD_CNT, 0);
++    VmWr(VT_VMCS_EXIT_MSR_LOAD_ADDR, 0);
+     VmWr(VT_VMCS_ENTRY_MSR_LOAD_CNT, 0);
+     VmWr(VT_VMCS_ENTRY_MSR_LOAD_ADDR, 0);
+     LogMessage("[VT] VMX areas msr_bitmap_pa=0x%llX eptp=0x%llX\n",
+@@ -404,15 +453,16 @@
+     const USHORT HostDs = 0; /* unused in 64-bit host mode */
+     const USHORT HostFs = 0; /* base is supplied separately below */
+     const USHORT HostGs = 0; /* base is supplied separately below */
+-    const USHORT HostCs = VmHostSelector(Cs, TRUE);
+-    const USHORT HostSs = VmHostSelector(Ss, TRUE);
+-    const USHORT HostTr = VmHostSelector(Tr, TRUE);
++    const USHORT HostCs = VmHostSelector(Cs);
++    const USHORT HostSs = VmHostSelector(Ss);
++    const USHORT HostTr = VmHostSelector(Tr);
+     VmWr(VT_VMCS_HOST_ES_SEL, HostEs);
+     VmWr(VT_VMCS_HOST_CS_SEL, HostCs);
+     VmWr(VT_VMCS_HOST_SS_SEL, HostSs);
+     VmWr(VT_VMCS_HOST_DS_SEL, HostDs);
+     VmWr(VT_VMCS_HOST_FS_SEL, HostFs);
+     VmWr(VT_VMCS_HOST_GS_SEL, HostGs);
++    VmWr(VT_VMCS_HOST_TR_SEL, HostTr);
+ 
+     VmWr(VT_VMCS_HOST_CR0, __readcr0());
+     VmWr(VT_VMCS_HOST_CR3, __readcr3());
+@@ -445,11 +495,31 @@
+             "trbase=0x%llX gdtr=0x%llX idtr=0x%llX rip=0x%llX rsp=0x%llX\n",
+             HostCs, HostSs, HostTr, HostTrBase, Gdtr.Base, Idtr.Base,
+             HostRip, HostRsp);
+-        return STATUS_INVALID_PARAMETER;
++        Cpu->FailStatus = STATUS_INVALID_PARAMETER;
++        return Cpu->FailStatus;
+     }
+ 
+     VmWr(VT_VMCS_HOST_RSP, HostRsp);
+     VmWr(VT_VMCS_HOST_RIP, HostRip);
++
++    ULONG64 ActualTr = 0, ActualExit = 0, ActualCsAr = 0;
++    if (__vmx_vmread(VT_VMCS_HOST_TR_SEL, (size_t*)&ActualTr) != 0 ||
++        __vmx_vmread(VT_VMCS_EXIT_CTLS, (size_t*)&ActualExit) != 0 ||
++        __vmx_vmread(VT_VMCS_GUEST_CS_AR, (size_t*)&ActualCsAr) != 0 ||
++        ActualTr == 0 || ActualTr != HostTr || (ActualTr & 7) != 0 ||
++        (ActualExit & (1u << 9)) == 0 ||
++        (ActualCsAr & (1u << 13)) == 0 ||
++        (ActualCsAr & ((1u << 14) | 0xFFFE0F00u)) != 0)
++        FieldsValid = FALSE;
++
++    LogMessage("[VT] VMCS readback cpu=%lu tr=0x%llX exit=0x%llX cs_ar=0x%llX valid=%u\n",
++        KeGetCurrentProcessorNumberEx(NULL), ActualTr, ActualExit, ActualCsAr,
++        (ULONG)FieldsValid);
++    if (!FieldsValid)
++    {
++        Cpu->FailStatus = STATUS_INVALID_PARAMETER;
++        return Cpu->FailStatus;
++    }
+ 
+     LogMessage("[VT] host state cs=0x%04X ss=0x%04X tr=0x%04X trbase=0x%llX "
+         "gdtr=0x%llX idtr=0x%llX rip=0x%llX rsp=0x%llX cr0=0x%llX cr4=0x%llX\n",
+@@ -457,13 +527,15 @@
+         HostTrBase, Gdtr.Base, Idtr.Base, HostRip, HostRsp,
+         __readcr0(), __readcr4());
+ 
+-    __vmx_vmlaunch();
++    const UCHAR LaunchStatus = __vmx_vmlaunch();
+ 
+     /* 只有 VMLAUNCH 失败才会到这里。 */
+     ULONG64 Err = 0;
+-    __vmx_vmread((size_t)VT_VMCS_VM_INSTRUCTION_ERROR, (size_t*)&Err);
+-    LogMessage("[VT] VMLAUNCH failed err=%llu (%s)\n",
+-        Err, VmInstructionErrorName(Err));
++    if (LaunchStatus == 1)
++        __vmx_vmread((size_t)VT_VMCS_VM_INSTRUCTION_ERROR, (size_t*)&Err);
++    LogMessage("[VT] VMLAUNCH failed cpu=%lu status=%u err=%llu (%s)\n",
++        KeGetCurrentProcessorNumberEx(NULL), (ULONG)LaunchStatus, Err,
++        LaunchStatus == 1 ? VmInstructionErrorName(Err) : "VMfailInvalid-no-error-field");
+     Cpu->FailStatus = VT_STATUS_VMLAUNCH_FAILED;
+     return VT_STATUS_VMLAUNCH_FAILED;
+ }
+@@ -831,7 +903,8 @@
+         LogMessage("[VT] CPU %lu: VMX launch failed\n", Index);
+         __vmx_off();
+         __writecr4(__readcr4() & ~(1ull << 13));
+-        VmFailCpu(Cpu, VT_STATUS_VMLAUNCH_FAILED);
++        VmFailCpu(Cpu, NT_SUCCESS(Cpu->FailStatus)
++            ? VT_STATUS_VMLAUNCH_FAILED : Cpu->FailStatus);
+         goto Sync;
+     }
+ 
+--- a/Drivers/Ring0Core/Impl/AegisCore/Vt/VtIa32.h
++++ b/Drivers/Ring0Core/Impl/AegisCore/Vt/VtIa32.h
+@@ -75,6 +75,7 @@
+ #define VT_VMCS_EXIT_MSR_LOAD_ADDR  0x00002008u
+ #define VT_VMCS_ENTRY_MSR_LOAD_ADDR 0x0000200Au
+ #define VT_VMCS_EPT_POINTER         0x0000201Au
++#define VT_VMCS_XSS_EXIT_BITMAP     0x0000202Cu
+ 
+ /* ---- VMCS 32 位控制域 ---- */
+ #define VT_VMCS_PINBASED_CTLS       0x00004000u
+@@ -111,6 +112,13 @@
+ #define VT_VMCS_GUEST_TR_AR         0x00004822u
+ #define VT_VMCS_GUEST_SYSENTER_CS   0x0000482Au
+ #define VT_VMCS_GUEST_SM_BASE       0x00004828u
++#define VT_VMCS_GUEST_INTERRUPTIBILITY 0x00004824u
++#define VT_VMCS_GUEST_ACTIVITY_STATE 0x00004826u
++#define VT_VMCS_GUEST_PENDING_DEBUG 0x00006822u
++#define VT_VMCS_CR0_GUEST_HOST_MASK 0x00006000u
++#define VT_VMCS_CR4_GUEST_HOST_MASK 0x00006002u
++#define VT_VMCS_CR0_READ_SHADOW     0x00006004u
++#define VT_VMCS_CR4_READ_SHADOW     0x00006006u
+ 
+ /* ---- VMCS 自然宽度宿主状态域 ---- */
+ #define VT_VMCS_HOST_SYSENTER_CS    0x00004C00u
+@@ -174,7 +182,7 @@
+ #define VT_PROCBASED2_ENABLE_XSAVES_XRSTORS (1u << 20)
+ #define VT_ENTRY_IA32E_MODE_GUEST           (1u << 9)
+ #define VT_ENTRY_LOAD_IA32_EFER             (1u << 15)
+-#define VT_EXIT_HOST_ADDRESS_SPACE_SIZE     (1u << 20)
++#define VT_EXIT_HOST_ADDRESS_SPACE_SIZE     (1u << 9)
+ #define VT_EXIT_LOAD_IA32_EFER              (1u << 21)
+ 
+ /* ---- VM-exit 原因 ---- */
+--- a/Drivers/Ring0Core/Impl/AegisCore/Vt/VtAsm.asm
++++ b/Drivers/Ring0Core/Impl/AegisCore/Vt/VtAsm.asm
+@@ -94,9 +94,24 @@
+ AsmVmmEntryPoint PROC
+     PUSHAQ
+     mov     rcx, rsp            ; PVT_REGISTERS
+-    sub     rsp, 50h            ; 影子空间
++    ; An asynchronous VM-exit is not a guest ABI call. C++ may clobber the
++    ; volatile XMM0..5; XMM6..15 are preserved by the x64 callee ABI.
++    ; Keep legacy SSE moves (no VEX upper-lane zeroing).
++    sub     rsp, 80h            ; shadow space + six 16-byte XMM slots
++    movdqu  xmmword ptr [rsp+20h], xmm0
++    movdqu  xmmword ptr [rsp+30h], xmm1
++    movdqu  xmmword ptr [rsp+40h], xmm2
++    movdqu  xmmword ptr [rsp+50h], xmm3
++    movdqu  xmmword ptr [rsp+60h], xmm4
++    movdqu  xmmword ptr [rsp+70h], xmm5
+     call    VmexitHandler
+-    add     rsp, 50h
++    movdqu  xmm0, xmmword ptr [rsp+20h]
++    movdqu  xmm1, xmmword ptr [rsp+30h]
++    movdqu  xmm2, xmmword ptr [rsp+40h]
++    movdqu  xmm3, xmmword ptr [rsp+50h]
++    movdqu  xmm4, xmmword ptr [rsp+60h]
++    movdqu  xmm5, xmmword ptr [rsp+70h]
++    add     rsp, 80h
+ 
+     test    al, al
+     jz      ExitVmx
+--- a/build_driver_full.cmd
++++ b/build_driver_full.cmd
+@@ -34,18 +34,28 @@
+   wdmsec.lib WppRecorder.lib ksecdd.lib
+ if errorlevel 1 exit /b 1
+ 
+-rem Deploy copy: the app loads Bin\Drivers\Ring0Core.sys (Ring0Core.vcxproj OutDir),
+-rem NOT Bin\Out. WDK MSBuild integration is broken on this machine, so this script
+-rem is the only working build path. Copy the fresh binary to both deploy locations.
+-rem NOTE: if the driver is currently loaded the copy fails (file locked); that is
+-rem non-fatal - unload the driver and re-run, or copy manually afterward.
++rem Sign the build artifact once, then deploy identical bytes to both paths.
++rem A failed sign/copy MUST fail the build; otherwise the UI may load stale code.
+ set DEPLOY=D:\C++\Tools\AegisNT\Bin\Drivers
+ set DEPLOY2=D:\C++\Tools\AegisNT\Bin\Drivers\Ring0Core
+-if exist "%DEPLOY%" copy /Y "%OUT%\Ring0Core.sys" "%DEPLOY%\Ring0Core.sys" >nul 2>&1
+-if exist "%DEPLOY2%" copy /Y "%OUT%\Ring0Core.sys" "%DEPLOY2%\Ring0Core.sys" >nul 2>&1
+ 
+ rem Sign with the project test cert if signtool + cert are available (test-signing).
+ set CERT=D:\C++\Tools\AegisNT\Bin\Drivers\WDKTestCert_20260730_Abc123456.pfx
+-if exist "%CERT%" signtool.exe sign /f "%CERT%" /p Abc123456 /fd sha256 "%DEPLOY%\Ring0Core.sys" >nul 2>&1
+-if exist "%CERT%" signtool.exe sign /f "%CERT%" /p Abc123456 /fd sha256 "%DEPLOY2%\Ring0Core.sys" >nul 2>&1
+-exit /b %ERRORLEVEL%
++if not exist "%CERT%" (
++  echo ERROR: Project test certificate is missing; signed deployment aborted.
++  exit /b 1
++)
++signtool.exe sign /f "%CERT%" /p Abc123456 /fd sha256 "%OUT%\Ring0Core.sys"
++if errorlevel 1 exit /b 1
++if not exist "%DEPLOY%" mkdir "%DEPLOY%"
++if not exist "%DEPLOY2%" mkdir "%DEPLOY2%"
++copy /Y "%OUT%\Ring0Core.sys" "%DEPLOY%\Ring0Core.sys" >nul
++if errorlevel 1 exit /b 1
++copy /Y "%OUT%\Ring0Core.sys" "%DEPLOY2%\Ring0Core.sys" >nul
++if errorlevel 1 exit /b 1
++fc /b "%OUT%\Ring0Core.sys" "%DEPLOY%\Ring0Core.sys" >nul
++if errorlevel 1 exit /b 1
++fc /b "%OUT%\Ring0Core.sys" "%DEPLOY2%\Ring0Core.sys" >nul
++if errorlevel 1 exit /b 1
++echo Ring0Core: compiled, linked, signed, and both deployment copies verified.
++exit /b 0
+--- /dev/null
++++ b/Tests/run_vt_vmcs_tests.py
+@@ -0,0 +1,62 @@
++"""Compile the production VMCS initializer against a deterministic fake CPU.
++
++No driver is loaded and no privileged instruction is executed. Tests exercise
++the actual C++ functions, not a Python reimplementation of the bit arithmetic.
++"""
++import argparse
++from pathlib import Path
++import re
++import subprocess
++
++ROOT = Path(__file__).resolve().parents[1]
++VT = ROOT / 'Drivers/Ring0Core/Impl/AegisCore/Vt'
++
++
++def main():
++    parser = argparse.ArgumentParser()
++    parser.add_argument('--source-dir', type=Path, default=VT)
++    args = parser.parse_args()
++    args.source_dir = args.source_dir.resolve()
++    source = (args.source_dir / 'VtCore.cpp').read_text(encoding='utf-8-sig')
++    names = ['VmReadMsr', 'VmxAdjust', 'VmIsCanonicalAddress',
++             'VmGetSegmentLimit', 'VmGetSegmentBase', 'VmGetSegmentAr',
++             'VmHostSelector', 'VmInstructionErrorName', 'VmWr', 'VmInitVmcs']
++    functions = []
++    for name in names:
++        match = re.search(r'static[^\n]+\n' + name + r'\([^\n]*\n.*?\n}',
++                          source, re.S)
++        if not match:
++            raise RuntimeError(f'Cannot extract production function {name}')
++        functions.append(match.group())
++    template = (ROOT / 'Tests/vt_vmcs_harness.cpp.in').read_text(encoding='utf-8')
++    generated = template.replace('@VT_HEADER@',
++                                (args.source_dir / 'VtIa32.h').as_posix())
++    generated = generated.replace('@VT_FUNCTIONS@', '\n\n'.join(functions))
++    out = ROOT / 'Drivers/Ring0Core/Bin/VtVmcsTests'
++    out.mkdir(parents=True, exist_ok=True)
++    (out / 'test.cpp').write_text(generated, encoding='utf-8')
++    # Execute the real VM-exit register-save/C++-call/register-restore sequence
++    # in userspace, ending before any VMRESUME/VMXOFF instruction. The handler
++    # deliberately clobbers every volatile XMM register.
++    asm = (args.source_dir / 'VtAsm.asm').read_text(encoding='utf-8-sig')
++    macros = asm[asm.index('PUSHAQ MACRO'):asm.index('.CODE')]
++    body = asm.split('AsmVmmEntryPoint PROC', 1)[1].split('    test    al, al', 1)[0]
++    loads = '\n'.join(f'    movdqu xmm{i}, xmmword ptr [rcx+{i*16}]' for i in range(6))
++    stores = '\n'.join(f'    movdqu xmmword ptr [rdx+{i*16}], xmm{i}' for i in range(6))
++    clobber = '\n'.join(f'    pxor xmm{i}, xmm{i}' for i in range(6))
++    probe = (f'{macros}\n.CODE\nPUBLIC TestVmexitXmm\nTestVmexitXmm PROC\n'
++             f'    sub rsp, 8\n{loads}\n{body}\n    POPAQ\n{stores}\n'
++             '    add rsp, 8\n    ret\nTestVmexitXmm ENDP\n'
++             f'VmexitHandler PROC\n{clobber}\n    mov eax, 1\n    ret\n'
++             'VmexitHandler ENDP\nEND\n')
++    (out / 'xmm_test.asm').write_text(probe, encoding='utf-8')
++    command = ('call "D:\\Visual Studio\\VC\\Auxiliary\\Build\\vcvars64.bat" >nul '
++               '&& ml64 /nologo /c xmm_test.asm '
++               '&& cl /nologo /std:c++17 /EHsc /W4 /utf-8 test.cpp xmm_test.obj /Fe:test.exe '
++               '&& test.exe')
++    result = subprocess.run('cmd.exe /d /c ' + command, cwd=out)
++    raise SystemExit(result.returncode)
++
++
++if __name__ == '__main__':
++    main()
+--- /dev/null
++++ b/Tests/vt_vmcs_harness.cpp.in
+@@ -0,0 +1,206 @@
++#include <cstdint>
++#include <cstring>
++#include <cstdio>
++#include <map>
++#include <string>
++
++using ULONG = uint32_t;
++using ULONG64 = uint64_t;
++using ULONG_PTR = uintptr_t;
++using USHORT = uint16_t;
++using UCHAR = uint8_t;
++using LONG = int32_t;
++using NTSTATUS = int32_t;
++using BOOLEAN = bool;
++using PVOID = void*;
++using VOID = void;
++#define TRUE true
++#define FALSE false
++#define __try try
++#define __except(...) catch (...)
++#define PAGE_SIZE 4096
++#define VT_VMM_STACK_SIZE (PAGE_SIZE * 4)
++#define STATUS_INVALID_PARAMETER ((NTSTATUS)0xc000000d)
++#define STATUS_NOT_SUPPORTED ((NTSTATUS)0xc00000bb)
++#define VT_STATUS_VMLAUNCH_FAILED ((NTSTATUS)0xc0000e02)
++#include "@VT_HEADER@"
++
++// Redirect every intrinsic before the extracted production functions compile.
++#define __readmsr MockReadMsr
++#define __readcr0 MockCr0
++#define __readcr3 MockCr3
++#define __readcr4 MockCr4
++#define __readdr MockDr
++#define __readeflags MockFlags
++#define __vmx_vmwrite MockWrite
++#define __vmx_vmread MockRead
++#define __vmx_vmlaunch MockLaunch
++#define __sidt MockSidt
++#define __cpuidex MockCpuid
++#define RtlCopyMemory std::memcpy
++#define RtlZeroMemory(p,n) std::memset(p,0,n)
++
++struct VT_CPU { PVOID VmmStack; PVOID MsrBitmap; NTSTATUS FailStatus; };
++using PVT_CPU = VT_CPU*;
++static std::map<size_t,size_t> fields;
++static uint64_t gdt[16];
++static uint64_t cr4 = 0xb52ef8;
++static size_t failWrite = ~size_t(0), corruptRead = ~size_t(0);
++static size_t omitWrite = ~size_t(0), failRead = ~size_t(0);
++static unsigned launched = 0;
++static bool allowHost64 = true;
++static bool nativeFeatures = false;
++static uint32_t allowedProc2 = 0xffffffffu;
++static uint64_t tssBase = 0xffffbd80f099d000;
++static uint64_t codeDescriptor = 0x00af9b000000ffff;
++static void LogMessage(const char*, ...) {}
++static ULONG KeGetCurrentProcessorNumberEx(void*) { return 4; }
++static uint64_t MockCr0() { return 0x80050033; }
++static uint64_t MockCr3() { return 0x12345000; }
++static uint64_t MockCr4() { return cr4; }
++static uint64_t MockDr(int) { return 0x400; }
++static uint64_t MockFlags() { return 0x202; }
++static void MockCpuid(int* r, int leaf, int) {
++    std::memset(r, 0, 4*sizeof(int));
++    if (uint32_t(leaf)==0x80000000u) r[0]=int(0x80000008u);
++    if (uint32_t(leaf)==0x80000008u) r[0]=48 | (57<<8);
++    if (nativeFeatures) {
++        if (leaf==0) r[0]=0xD;
++        if (uint32_t(leaf)==0x80000001u) r[3]=1<<27;
++        if (leaf==7) r[1]=1<<10;
++        if (leaf==0xD) r[0]=1<<3;
++    }
++}
++static uint64_t MockReadMsr(ULONG msr) {
++    switch(msr) {
++    case VT_MSR_VMX_BASIC: return (1ull << 55) | 1;
++    case VT_MSR_VMX_TRUE_PINBASED: return 0xffffffff00000016ull;
++    case VT_MSR_VMX_TRUE_PROCBASED: return 0xffffffff04006172ull;
++    case VT_MSR_VMX_PROCBASED_CTLS2: return uint64_t(allowedProc2)<<32;
++    case VT_MSR_VMX_TRUE_ENTRY: return 0xffffffff000011fbull;
++    case VT_MSR_VMX_TRUE_EXIT:
++        return (uint64_t(allowHost64 ? 0xffffffffu : 0xfffffdffu) << 32) | 0x36dfb;
++    case VT_MSR_VMX_CR0_FIXED0: return 0x80000021;
++    case VT_MSR_VMX_CR4_FIXED0: return 0x2000;
++    case VT_MSR_VMX_CR0_FIXED1:
++    case VT_MSR_VMX_CR4_FIXED1: return 0xffffffff;
++    case VT_MSR_EFER: return 0xd01;
++    case VT_MSR_GS_BASE: return 0xffffbd80f0900000;
++    default: return 0;
++    }
++}
++static UCHAR MockWrite(size_t field, size_t value) {
++    if(field == failWrite) return 1;
++    if(field != omitWrite) fields[field] = value;
++    return 0;
++}
++static UCHAR MockRead(size_t field, size_t* value) {
++    if(field == failRead) return 1;
++    *value = fields[field];
++    if(field == corruptRead) *value ^= 0x40;
++    return 0;
++}
++static UCHAR MockLaunch() { ++launched; fields[0x4400] = 7; return 1; }
++struct PhysicalAddress { int64_t QuadPart; };
++static PhysicalAddress MmGetPhysicalAddress(void*) { return {0x1234000}; }
++static ULONG64 VmEptGetEptp() { return 0x1aacfb01e; }
++static void SgdtEmulate(VT_DESCRIPTOR* g) {
++    g->Base = reinterpret_cast<uintptr_t>(gdt); g->Limit = sizeof(gdt)-1;
++}
++static void MockSidt(VT_DESCRIPTOR* i) { i->Base=0xffffbd80f099c000; i->Limit=0xfff; }
++static USHORT AsmReadCS() { return 0x10; }
++static USHORT AsmReadSS() { return 0x18; }
++static USHORT AsmReadES() { return 0x2b; }
++static USHORT AsmReadDS() { return 0x2b; }
++static USHORT AsmReadFS() { return 0x53; }
++static USHORT AsmReadGS() { return 0; }
++static USHORT AsmReadLDTR() { return 0; }
++static USHORT AsmReadTR() { return 0x40; }
++static void AsmVmmEntryPoint() {}
++
++@VT_FUNCTIONS@
++
++static unsigned failures = 0, checks = 0;
++static void Check(bool value, const char* label) {
++    ++checks;
++    if(!value) { ++failures; std::printf("FAIL: %s\n", label); }
++}
++static void Reset() {
++    fields.clear(); launched=0; failWrite=corruptRead=omitWrite=failRead=~size_t(0);
++    allowHost64=true; nativeFeatures=false; allowedProc2=0xffffffffu; cr4=0xb52ef8;
++    std::memset(gdt,0,sizeof(gdt));
++    gdt[2]=codeDescriptor; gdt[3]=0x00cf93000000ffff;
++    gdt[5]=0x00cff3000000ffff; gdt[10]=gdt[5];
++    gdt[8]=0x8bull<<40 | ((tssBase & 0xffffff)<<16) |
++           ((tssBase & 0xff000000)<<32) | 0x67;
++    gdt[9]=tssBase>>32;
++}
++static void Initialize() {
++    alignas(4096) static char stack[VT_VMM_STACK_SIZE], bitmap[4096];
++    VT_CPU cpu{stack,bitmap,0};
++    VmInitVmcs(&cpu, stack+128, reinterpret_cast<void*>(0xfffff80000001000));
++}
++extern "C" void TestVmexitXmm(const void*, void*);
++int main() {
++    Reset();
++    Check(VT_EXIT_HOST_ADDRESS_SPACE_SIZE==0x200,"host mode uses exit-control bit 9");
++    Check(std::string(VmInstructionErrorName(7))=="VM-entry-invalid-control-fields","error 7 meaning");
++    Check(std::string(VmInstructionErrorName(8))=="VM-entry-invalid-host-state","error 8 meaning");
++    Check(VmGetSegmentAr(uintptr_t(gdt),0x10)==0xa09b,"64-bit code AR is 0xa09b");
++    Check(VmGetSegmentAr(uintptr_t(gdt),0x18)==0xc093,"data AR is 0xc093");
++    Check(VmGetSegmentAr(uintptr_t(gdt),0)==0x10000,"null descriptor unusable");
++    Check(VmGetSegmentAr(uintptr_t(gdt),0x40)==0x8b,"busy TSS AR is 0x8b");
++    ULONG limit=0;
++    VmGetSegmentLimit(uintptr_t(gdt),0x10,&limit);
++    Check(limit==0xffffffff,"G=1 expands 20-bit limit to 4 GB");
++    VmGetSegmentLimit(uintptr_t(gdt),0x40,&limit);
++    Check(limit==0x67,"TSS byte-granularity limit");
++    Check(VmGetSegmentBase(uintptr_t(gdt),0x40)==tssBase,"full 64-bit TSS base");
++    Check(!VmIsCanonicalAddress(0x0000800000000000),"48-bit noncanonical address rejected");
++    Check(VmIsCanonicalAddress(tssBase),"kernel address is canonical");
++    cr4 |= 1ull<<12;
++    Check(VmIsCanonicalAddress(0x0000800000000000),"LA57 changes active width");
++    Reset(); Initialize();
++    Check(launched==1,"valid fixture reaches launch boundary");
++    Check(fields[0x400c]==0x36ffb,"recorded capabilities produce x64 host controls");
++    Check(fields[0xc0c]==0x40,"HOST_TR_SELECTOR actually written");
++    Check(fields[0x4816]==0xa09b,"guest CS AR written correctly");
++    Check(fields[0x4802]==0xffffffff,"guest CS limit written correctly");
++    Check((fields[0x4002] & (1u<<28))!=0,"MSR bitmap enabled for direct guest MSR access");
++    Check(fields[0x2004]==0x1234000,"aligned MSR bitmap address written");
++    for(size_t field : {size_t(0xc0c),size_t(0x400c),size_t(0x4816),size_t(0x6c02)}) {
++        Reset(); failWrite=field; Initialize();
++        Check(launched==0,"failed VMWRITE prevents launch");
++        Reset(); corruptRead=field; Initialize();
++        Check(launched==0,"mismatched VMREAD prevents launch");
++        Reset(); omitWrite=field; Initialize();
++        Check(launched==0,"silently omitted VMWRITE prevents launch");
++        Reset(); failRead=field; Initialize();
++        Check(launched==0,"failed VMREAD prevents launch");
++    }
++    Reset(); allowHost64=false; Initialize();
++    Check(launched==0,"unsupported x64 host rejected before launch");
++    Reset(); nativeFeatures=true; fields[0x202c]=~size_t(0); Initialize();
++    Check(launched==1,"native instruction features reach launch boundary");
++    Check(fields[0x401e]==0x10100a,"RDTSCP INVPCID XSAVES remain available");
++    Check(fields[0x202c]==0,"XSS-exiting bitmap initialized when XSAVES enabled");
++    for (uint32_t bit : {uint32_t(3),uint32_t(12),uint32_t(20)}) {
++        Reset(); nativeFeatures=true; allowedProc2 &= ~(1u<<bit); Initialize();
++        Check(launched==0,"native feature unavailable in non-root prevents launch");
++    }
++    for (size_t field : {size_t(0x4016),size_t(0x4824),size_t(0x4826),
++                        size_t(0x6822),size_t(0x6000),size_t(0x6002),
++                        size_t(0x6004),size_t(0x6006)}) {
++        Reset(); fields[field]=0x40; Initialize();
++        Check(fields[field]==0,"guest execution-control state explicitly initialized");
++    }
++    uint8_t xmmInput[96], xmmOutput[96] = {};
++    for (unsigned i=0; i<sizeof(xmmInput); ++i) xmmInput[i]=uint8_t(i+1);
++    TestVmexitXmm(xmmInput, xmmOutput);
++    for (unsigned i=0; i<6; ++i)
++        Check(std::memcmp(xmmInput+i*16,xmmOutput+i*16,16)==0,
++              "VM-exit sequence preserves volatile XMM across C++ handler");
++    std::printf("VT regression checks: %u passed, %u failed (mock CPU, no VMX execution)\n",
++                checks-failures,failures);
++    return failures ? 1 : 0;
++}

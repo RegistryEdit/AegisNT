@@ -1,4 +1,4 @@
-// ============================================================
+﻿// ============================================================
 // 内核研究工具集：内核地址解析（符号服务/模块归属）、
 // 写事务（回滚式修改）、批量清单查询等，
 // 供 KernelResearchPage 与快照页复用。
@@ -16,6 +16,7 @@
 #include <QString>
 
 #include <dbghelp.h>
+#include "../../Services/DbgHelpSession.h"
 #include <algorithm>
 #include <mutex>
 #include <vector>
@@ -37,6 +38,9 @@ struct WriteTransaction {
   QString Id;
   QDateTime CreatedUtc;
   quint64 Address = 0;
+  quint32 ProcessId = 0;
+  quint64 ProcessCreated = 0;
+  int Method = 0;
   QByteArray Before;
   QByteArray After;
   AddressInfo Owner;
@@ -76,10 +80,10 @@ public:
   }
 
   bool Initialize(QString *Error = nullptr) {
-    std::scoped_lock Lock(Mutex_);
+    std::scoped_lock Lock(AegisNT::DbgHelpMutex());
     if (Initialized_)
       return true;
-    CachePath_ = QDir(QCoreApplication::applicationDirPath())
+    CachePath_ = QDir(AegisRuntimeDirPath())
                      .filePath("Data/SymbolCache");
     QDir().mkpath(CachePath_);
     const QString Search = QString("srv*%1*https://msdl.microsoft.com/download/symbols")
@@ -96,7 +100,7 @@ public:
   QString CachePath() const { return CachePath_; }
 
   void ReloadModules(const std::vector<INVENTORY_RECORD> &Modules) {
-    std::scoped_lock Lock(Mutex_);
+    std::scoped_lock Lock(AegisNT::DbgHelpMutex());
     if (!Initialized_)
       return;
     SymRefreshModuleList(GetCurrentProcess());
@@ -112,7 +116,7 @@ public:
   }
 
   QString Resolve(quint64 Address, quint64 *Displacement = nullptr) {
-    std::scoped_lock Lock(Mutex_);
+    std::scoped_lock Lock(AegisNT::DbgHelpMutex());
     if (!Initialized_)
       return {};
     alignas(SYMBOL_INFO) char Storage[sizeof(SYMBOL_INFO) + MAX_SYM_NAME]{};
@@ -129,7 +133,6 @@ public:
 
 private:
   SymbolService() = default;
-  std::mutex Mutex_;
   bool Initialized_ = false;
   QString CachePath_;
 };
@@ -165,4 +168,4 @@ inline QJsonObject AddressJson(const AddressInfo &Info) {
           {"status", Info.Status}};
 }
 
-} // namespace AegisNT::KernelResearch
+} // 命名空间 AegisNT::KernelResearch

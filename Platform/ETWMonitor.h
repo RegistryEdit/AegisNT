@@ -128,8 +128,8 @@ static const EtwProvider KProviders[] = {
 static constexpr int KProviderCount =
     sizeof(KProviders) / sizeof(KProviders[0]);
 
-// 内核之外精选的知名系统(manifest)提供程序。
-// manifest 提供程序需要非零 keyword 掩码才会产出事件。
+// 内核之外精选的知名系统(清单)提供程序。
+// 清单提供程序需要非零关键字掩码才会产出事件。
 static const EtwProvider KSystemProviders[] = {
     {L"Microsoft-Windows-DNS-Client",
      {0x1c95126e,
@@ -848,7 +848,7 @@ EnumerateSystemProviders(std::vector<EtwProvider> &Out) {
     EtwProvider Provider;
     Provider.Name = (LPCWSTR)((BYTE *)Info + Raw[I].ProviderNameOffset);
     Provider.Guid = Raw[I].ProviderGuid;
-    // manifest 提供程序在空 keyword 掩码下不会产出任何事件。
+    // 清单提供程序在空关键字掩码下不会产出任何事件。
     Provider.MatchAnyKeyword = ~0ull;
     Provider.Level = TRACE_LEVEL_VERBOSE;
     Out.push_back(std::move(Provider));

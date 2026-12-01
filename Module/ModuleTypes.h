@@ -28,5 +28,6 @@ struct ModuleEntry {
   void *ModuleInstance = nullptr;
   bool Loaded = false;
   bool Valid = true;
+  bool SupportsCancel = false;
   std::vector<ModuleOption> Options;
 };

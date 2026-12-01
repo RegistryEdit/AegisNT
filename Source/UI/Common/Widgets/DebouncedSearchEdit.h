@@ -42,4 +42,4 @@ private:
     QString m_pendingText;
 };
 
-} // namespace AegisNT
+} // 命名空间 AegisNT

@@ -1,9 +1,10 @@
 // ============================================================
 // TUI 异步桥实现：投递队列 + Qt 唤醒 + 同步 HTTP 辅助。
-// （unity 包含进 AegisNT.cpp，全局作用域）
+// （合并编译包含进 AegisNT.cpp，全局作用域）
 // ============================================================
 
 #include "TuiAsync.h"
+#include <condition_variable>
 
 namespace AegisNT::Tui {
 
@@ -24,13 +25,19 @@ std::atomic<int> &PendingTasks() {
   return Count;
 }
 
-} // namespace
+std::condition_variable WorkersFinished;
+int ActiveWorkers = 0; // 由 QueueMutex() 保护
+bool TasksShuttingDown = false;
+
+} // 命名空间
 
 void TuiPost(std::function<void()> Fn) {
   if (!Fn)
     return;
   {
     std::lock_guard<std::mutex> Lock(QueueMutex());
+    if (TasksShuttingDown)
+      return;
     Queue().push_back(std::move(Fn));
   }
   // 没有帧循环了：用一次 queued invokeMethod 让主线程排空队列。
@@ -78,13 +85,36 @@ bool WaitForTuiTasks(int TimeoutMs) {
   return !TuiBusy();
 }
 
-void TuiAsyncBegin() { PendingTasks().fetch_add(1); }
+bool TuiAsyncBegin() {
+  std::lock_guard<std::mutex> Lock(QueueMutex());
+  if (TasksShuttingDown)
+    return false;
+  ++ActiveWorkers;
+  PendingTasks().fetch_add(1);
+  return true;
+}
 
 void TuiAsyncEnd() { PendingTasks().fetch_sub(1); }
 
+void TuiAsyncWorkEnded() {
+  std::lock_guard<std::mutex> Lock(QueueMutex());
+  --ActiveWorkers;
+  WorkersFinished.notify_all();
+}
+
+void ShutdownTuiTasks() {
+  std::unique_lock<std::mutex> Lock(QueueMutex());
+  TasksShuttingDown = true;
+  Queue().clear();
+  WorkersFinished.wait(Lock, [] { return ActiveWorkers == 0; });
+  PendingTasks() = 0;
+}
+
 void TuiAsyncVoid(std::function<void()> Work, std::function<void()> OnDone) {
-  TuiAsyncBegin();
+  if (!TuiAsyncBegin())
+    return;
   std::thread([Work = std::move(Work), OnDone = std::move(OnDone)] {
+    TuiAsyncWorkGuard Guard;
     if (Work)
       Work();
     TuiPost([OnDone = std::move(OnDone)] {
@@ -98,7 +128,7 @@ void TuiAsyncVoid(std::function<void()> Work, std::function<void()> OnDone) {
 namespace {
 
 // 与 PostJsonRequestBlocking 同样的做法：本地 QNetworkAccessManager +
-// QEventLoop 同步等待。仅在 worker 线程调用。
+// QEventLoop 同步等待。仅在工作线程调用。
 bool HttpJson(const QString &Path, const QByteArray &Payload,
               const QString &BearerToken, bool Post, int TimeoutMs,
               QJsonObject *Response, QString *Error) {
@@ -127,7 +157,7 @@ bool HttpJson(const QString &Path, const QByteArray &Payload,
   return Ok;
 }
 
-} // namespace
+} // 命名空间
 
 bool HttpPostJson(const QString &Path, const QJsonObject &Body, int TimeoutMs,
                   QJsonObject *Response, QString *Error) {
@@ -141,4 +171,4 @@ bool HttpGetJson(const QString &Path, const QString &BearerToken,
                   Error);
 }
 
-} // namespace AegisNT::Tui
+} // 命名空间 AegisNT::Tui

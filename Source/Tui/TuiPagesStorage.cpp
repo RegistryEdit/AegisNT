@@ -6,15 +6,15 @@
 // MemoryPage / DiskProtectionPage 一一对应：同样的列、同样的
 // 字面消息、同样的后端调用。
 //
-// 本文件由 AegisNT.cpp 在**全局作用域**unity 包含（匿名 namespace
+// 本文件由 AegisNT.cpp 在**全局作用域**合并编译包含（匿名命名空间
 // 关闭之后、main() 之前），因此：
 //   - 绝不包含系统头/Qt 头：它们已在 AegisNT.cpp 顶部全局包含。
-//   - 统一引用的 unity 助手（ConfigurationValue、AppendConsoleOutput、
+//   - 统一引用的合并编译助手（ConfigurationValue、AppendConsoleOutput、
 //     MonitorTimestamp、AegisDisk*、ProtectFile …）不加 AegisNT:: 限定。
 //   - 只有头文件里声明的名字（KernelResearch::*、PageDefinitions …）
 //     才用 AegisNT:: 限定。
 //
-// 所有重活都走 TuiAsync：worker 线程只产出纯数据，TS 状态只在
+// 所有重活都走 TuiAsync：工作线程只产出纯数据，TS 状态只在
 // 完成回调（UI 线程）里改动。驱动缺失时页面照常渲染，只显示 GUI
 // 的失败文案（"State: unavailable" / "… failed (error N)"）。
 //
@@ -32,7 +32,7 @@
 namespace AegisNT::Tui {
 
 // ------------------------------------------------------------
-// 通用小工具（命名 namespace：unity TU 内避免与兄弟页面冲突）
+// 通用小工具（具名命名空间：合并编译单元内避免与兄弟页面冲突）
 // ------------------------------------------------------------
 
 namespace StorageUtil {
@@ -83,7 +83,7 @@ bool ParseUInt(const std::string &Text, uint32_t *Value, int Base = 0) {
   return true;
 }
 
-} // namespace StorageUtil
+} // 命名空间 StorageUtil
 
 // ------------------------------------------------------------
 // FileOps：GUI FileExplorerPage 的私有文件操作原样搬过来
@@ -93,97 +93,6 @@ bool ParseUInt(const std::string &Text, uint32_t *Value, int Base = 0) {
 // ------------------------------------------------------------
 
 namespace FileOps {
-
-#ifndef FileDispositionInfoEx
-#define FileDispositionInfoEx ((FILE_INFO_BY_HANDLE_CLASS)21)
-#endif
-#ifndef FileRenameInfoEx
-#define FileRenameInfoEx ((FILE_INFO_BY_HANDLE_CLASS)22)
-#endif
-#ifndef FILE_DISPOSITION_FLAG_DELETE
-#define FILE_DISPOSITION_FLAG_DELETE 0x00000001
-#endif
-#ifndef FILE_DISPOSITION_FLAG_POSIX_SEMANTICS
-#define FILE_DISPOSITION_FLAG_POSIX_SEMANTICS 0x00000002
-#endif
-#ifndef FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE
-#define FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE 0x00000010
-#endif
-#ifndef FILE_RENAME_FLAG_POSIX_SEMANTICS
-#define FILE_RENAME_FLAG_POSIX_SEMANTICS 0x00000001
-#endif
-
-bool TryPosixRename(HANDLE FileHandle) {
-  static const size_t NameChars = 32;
-  std::vector<BYTE> Buffer(sizeof(FILE_RENAME_INFO) + NameChars * sizeof(WCHAR),
-                           0);
-  auto *RenameInfo = reinterpret_cast<PFILE_RENAME_INFO>(Buffer.data());
-  RenameInfo->ReplaceIfExists = TRUE;
-  RenameInfo->Flags = FILE_RENAME_FLAG_POSIX_SEMANTICS;
-  swprintf_s(RenameInfo->FileName, NameChars, L"__del_%08x",
-             static_cast<unsigned>(GetTickCount()));
-  RenameInfo->FileNameLength =
-      static_cast<DWORD>(wcsnlen_s(RenameInfo->FileName, NameChars));
-  return SetFileInformationByHandle(FileHandle, FileRenameInfoEx, RenameInfo,
-                                    static_cast<DWORD>(Buffer.size())) != 0;
-}
-
-// NTFS POSIX 语义删除（已锁定映像先改名再删除处置）。
-bool ForceDeleteFileNtfs(const std::wstring &Path) {
-  const DWORD Attributes = GetFileAttributesW(Path.c_str());
-  if (Attributes != INVALID_FILE_ATTRIBUTES &&
-      (Attributes & FILE_ATTRIBUTE_READONLY) != 0)
-    SetFileAttributesW(Path.c_str(), Attributes & ~FILE_ATTRIBUTE_READONLY);
-
-  HANDLE FileHandle = CreateFileW(
-      Path.c_str(), DELETE | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE,
-      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-      OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
-      nullptr);
-  if (FileHandle == INVALID_HANDLE_VALUE)
-    return false;
-
-  FILE_DISPOSITION_INFO_EX Disposition{};
-  Disposition.Flags = FILE_DISPOSITION_FLAG_DELETE |
-                      FILE_DISPOSITION_FLAG_POSIX_SEMANTICS |
-                      FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE;
-  BOOL Ok = SetFileInformationByHandle(FileHandle, FileDispositionInfoEx,
-                                       &Disposition, sizeof(Disposition));
-  if (!Ok) {
-    if (TryPosixRename(FileHandle))
-      Ok = SetFileInformationByHandle(FileHandle, FileDispositionInfoEx,
-                                      &Disposition, sizeof(Disposition));
-  }
-  CloseHandle(FileHandle);
-  return Ok != 0;
-}
-
-// 经 AegisCore 驱动强制删除（目录递归）。
-bool DeletePathR0(const QString &Path) {
-  const QFileInfo Info(Path);
-  if (Info.isDir()) {
-    for (const QFileInfo &Child : QDir(Path).entryInfoList(
-             QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden |
-             QDir::System))
-      if (!DeletePathR0(Child.absoluteFilePath()))
-        return false;
-  }
-  const std::wstring WidePath = QDir::toNativeSeparators(Path).toStdWString();
-  return ForceDeleteFile(WidePath.c_str()) == TRUE;
-}
-
-// NTFS POSIX 语义删除（目录递归）。
-bool DeletePathNtfs(const QString &Path) {
-  const QFileInfo Info(Path);
-  if (Info.isDir()) {
-    for (const QFileInfo &Child : QDir(Path).entryInfoList(
-             QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden |
-             QDir::System))
-      if (!DeletePathNtfs(Child.absoluteFilePath()))
-        return false;
-  }
-  return ForceDeleteFileNtfs(QDir::toNativeSeparators(Path).toStdWString());
-}
 
 bool CopyRecursively(const QString &SourcePath,
                      const QString &DestinationPath) {
@@ -231,7 +140,7 @@ bool ConvertToNtPath(const QString &Path, QString &NtPath) {
   return NtPath.startsWith("\\Device\\", Qt::CaseInsensitive);
 }
 
-} // namespace FileOps
+} // 命名空间 FileOps
 
 // ------------------------------------------------------------
 // 索引 4：File
@@ -517,11 +426,11 @@ private:
   static QString HomePath() {
     const QString Home =
         QStandardPaths::writableLocation(QStandardPaths::HomeLocation);
-    return Home.isEmpty() ? QDir(QCoreApplication::applicationDirPath()).absolutePath()
+    return Home.isEmpty() ? QDir(AegisRuntimeDirPath()).absolutePath()
                           : Home;
   }
 
-  // ---- Explorer ----
+  // ---- 文件浏览器 ----
 
   void UpdateStatus() {
     const int Items = static_cast<int>(Explorer_.Rows.size());
@@ -704,120 +613,47 @@ private:
   }
 
   void DeleteSelection() {
-    const std::vector<QString> Paths = SelectedPaths();
-    if (Paths.empty())
-      return;
-    ConfirmDialog(
-        *Dialogs, "Delete",
-        "Permanently delete " + std::to_string(Paths.size()) +
-            " selected item(s)?",
-        [this, Paths] {
-          if (Deleting_.exchange(true))
-            return;
-          TuiAsync<QStringList>(
-              [Paths] {
-                QStringList Failures;
-                for (const QString &Path : Paths) {
-                  const QFileInfo Information(Path);
-                  const bool Removed =
-                      Information.isDir() ? QDir(Path).removeRecursively()
-                                          : QFile::remove(Path);
-                  if (!Removed)
-                    Failures.append(Information.fileName());
-                }
-                return Failures;
-              },
-              [this, Count = Paths.size()](QStringList Failures) {
-                Deleting_ = false;
-                if (!Failures.isEmpty())
-                  Notify("Failed to delete: " +
-                             StorageUtil::JoinLines(Failures),
-                         NoticeKind::Error);
-                else
-                  Notify("Deleted " + std::to_string(Count) + " item(s).",
-                         NoticeKind::Success);
-                MarkMutated();
-                RefreshExplorer();
-              });
-        },
-        "Yes", "No");
+    const auto Selected = SelectedPaths();
+    if (Selected.empty()) return;
+    QStringList Paths;
+    for (const auto &Path : Selected) Paths.append(Path);
+    auto Spec = AegisNT::FileOperations().Describe(Paths,
+        AegisNT::ApplicationContext().ActiveLanguage.startsWith("zh"));
+    TuiDialog Dialog;
+    Dialog.Title = Spec.Title.toStdString();
+    Dialog.Body = Paths.join("\n").toStdString();
+    TuiField Method; Method.Label = "Method"; Method.Kind = TuiFieldKind::Combo;
+    Method.Choices.push_back("Select a mode");
+    std::vector<QString> Ids{QString()};
+    for (const auto &Mode : Spec.Modes) {
+      if (!Mode.Available) { Dialog.Body += "\n" + (Mode.Name + ": " + Mode.UnavailableReason).toStdString(); continue; }
+      Method.Choices.push_back(Mode.Name.toStdString()); Ids.push_back(Mode.Id);
+    }
+    Dialog.Fields.push_back(Method);
+    TuiField Recursive; Recursive.Label = "Include directory contents"; Recursive.Kind = TuiFieldKind::Check;
+    TuiField Readonly; Readonly.Label = "Handle read-only attribute"; Readonly.Kind = TuiFieldKind::Check;
+    Dialog.Fields.push_back(Recursive); Dialog.Fields.push_back(Readonly);
+    Dialog.Validate = [Spec, Ids](const TuiDialog &D) {
+      if (D.Fields[0].Choice <= 0 || D.Fields[0].Choice >= static_cast<int>(Ids.size())) return std::string("Select a mode");
+      AegisNT::OperationSelection Selection;
+      Selection.ModeId = Ids[D.Fields[0].Choice];
+      return AegisNT::ValidateOperationSelection(Spec, Selection).toStdString();
+    };
+    Dialog.OnSubmit = [this, Paths, Ids](TuiDialog &D) {
+      AegisNT::OperationSelection Selection;
+      Selection.ModeId = Ids[D.Fields[0].Choice];
+      Selection.Parameters.insert("recursive", D.Fields[1].Checked);
+      Selection.Parameters.insert("readonly", D.Fields[2].Checked);
+      const auto Task = AegisNT::SubmitOperation("File / " + Selection.ModeId,
+          [Paths, Selection](AegisNT::OperationTask &Work) { AegisNT::FileOperations().Execute(Paths, Selection, Work); });
+      Notify("Task: " + Task->Snapshot().Id.toStdString() + " | use tasks to inspect progress", NoticeKind::Info);
+      MarkMutated();
+    };
+    Dialog.PrimaryLabel = "Execute";
+    Dialogs->Push(std::move(Dialog));
   }
-
-  void DeleteSelectionNtfs() {
-    const std::vector<QString> Paths = SelectedPaths();
-    if (Paths.empty())
-      return;
-    ConfirmDialog(
-        *Dialogs, "Delete (NTFS)",
-        "Permanently delete " + std::to_string(Paths.size()) +
-            " selected item(s) via NTFS POSIX semantics?",
-        [this, Paths] {
-          if (Deleting_.exchange(true))
-            return;
-          TuiAsync<QStringList>(
-              [Paths] {
-                QStringList Failures;
-                for (const QString &Path : Paths) {
-                  if (!FileOps::DeletePathNtfs(Path))
-                    Failures.append(QString("%1 (error %2)")
-                                        .arg(QFileInfo(Path).fileName())
-                                        .arg(GetLastError()));
-                }
-                return Failures;
-              },
-              [this, Count = Paths.size()](QStringList Failures) {
-                Deleting_ = false;
-                if (!Failures.isEmpty())
-                  Notify("Failed to delete: " +
-                             StorageUtil::JoinLines(Failures),
-                         NoticeKind::Error);
-                else
-                  Notify("Deleted " + std::to_string(Count) + " item(s).",
-                         NoticeKind::Success);
-                MarkMutated();
-                RefreshExplorer();
-              });
-        },
-        "Yes", "No");
-  }
-
-  void DeleteSelectionR0() {
-    const std::vector<QString> Paths = SelectedPaths();
-    if (Paths.empty())
-      return;
-    ConfirmDialog(
-        *Dialogs, "Delete (R0)",
-        "Force delete " + std::to_string(Paths.size()) +
-            " selected item(s) through the kernel driver?",
-        [this, Paths] {
-          if (Deleting_.exchange(true))
-            return;
-          TuiAsync<QStringList>(
-              [Paths] {
-                QStringList Failures;
-                for (const QString &Path : Paths) {
-                  if (!FileOps::DeletePathR0(Path))
-                    Failures.append(QString("%1 (error %2)")
-                                        .arg(QFileInfo(Path).fileName())
-                                        .arg(G_LastAegisCoreError));
-                }
-                return Failures;
-              },
-              [this, Count = Paths.size()](QStringList Failures) {
-                Deleting_ = false;
-                if (!Failures.isEmpty())
-                  Notify("Failed to force delete: " +
-                             StorageUtil::JoinLines(Failures),
-                         NoticeKind::Error);
-                else
-                  Notify("Force deleted " + std::to_string(Count) + " item(s).",
-                         NoticeKind::Success);
-                MarkMutated();
-                RefreshExplorer();
-              });
-        },
-        "Yes", "No");
-  }
+  void DeleteSelectionNtfs() { DeleteSelection(); }
+  void DeleteSelectionR0() { DeleteSelection(); }
 
   void CopySelection() {
     const std::vector<QString> Paths = SelectedPaths();
@@ -1533,7 +1369,7 @@ bool ToKernelRegistryPath(const QString &Input, QString &KernelPath) {
   return true;
 }
 
-} // namespace RegistryCodec
+} // 命名空间 RegistryCodec
 
 // ------------------------------------------------------------
 // 索引 3：Registry
@@ -3007,7 +2843,7 @@ private:
   // ---- 扇区范围 ----
   // AEGISDISK_SECTOR_RANGE 的解析会打开 \\.\PhysicalDriveN（
   // BuildProtectedSectorRangeEx / AegisDiskQueryBytesPerSector 内部读扇区），
-  // 因此一律放到 worker 线程；所有输入按值捕获，页面不跨线程读取成员。
+  // 因此一律放到工作线程；所有输入按值捕获，页面不跨线程读取成员。
 
   struct RangeInputs {
     ULONG Disk = 0;
@@ -3480,7 +3316,7 @@ public:
   }
 
 private:
-  // ---- 局部内存助手（GUI MemoryPage.cpp 匿名 namespace 的同序实现）----
+  // ---- 局部内存助手（GUI MemoryPage.cpp 匿名命名空间的同序实现）----
 
   static bool MemoryProtectReadable(ULONG Protect) {
     if (Protect & PAGE_GUARD)
@@ -3998,7 +3834,7 @@ private:
           Outcome.Transaction = Tx;
           Outcome.TransactionId = Tx->Id.toStdString();
 
-          QDir AuditDir(QCoreApplication::applicationDirPath());
+          QDir AuditDir(AegisRuntimeDirPath());
           AuditDir.mkpath("Data/Audit");
           QFile Audit(AuditDir.filePath(
               "Data/Audit/kernel-write-" +
@@ -4145,7 +3981,7 @@ private:
         });
   }
 
-  // ---- Physical ranges ----
+  // ---- 物理内存区间 ----
 
   void LoadPhysical() {
     if (LoadingPhysical_.exchange(true)) {
@@ -4180,7 +4016,7 @@ private:
         });
   }
 
-  // ---- Suspicious memory ----
+  // ---- 可疑内存 ----
 
   void ScanSuspicious() {
     ULONG ProcessId = 0;
@@ -4243,7 +4079,7 @@ private:
         });
   }
 
-  // ---- Pattern scan ----
+  // ---- 模式扫描 ----
 
   void RunPatternScan() {
     ULONG ProcessId = 0;
@@ -4433,7 +4269,7 @@ private:
         });
   }
 
-  // ---- Dump ----
+  // ---- 转储 ----
 
   void LoadModules() {
     ULONG ProcessId = 0;
@@ -4533,7 +4369,7 @@ private:
     QString Target = DumpPathOverride_;
     DumpPathOverride_.clear();
     if (Target.isEmpty()) {
-      QDir DumpDir(QCoreApplication::applicationDirPath());
+      QDir DumpDir(AegisRuntimeDirPath());
       DumpDir.mkpath("Data/Dumps");
       Target = DumpDir.filePath(QString("Data/Dumps/%1_%2.bin")
                                     .arg(Name.isEmpty() ? "range" : Name)
@@ -4603,7 +4439,7 @@ private:
         });
   }
 
-  // ---- PTE walk ----
+  // ---- PTE 遍历 ----
 
   void WalkPageTables() {
     uint64_t PidValue = 0;
@@ -4661,7 +4497,7 @@ private:
         });
   }
 
-  // ---- Region ops ----
+  // ---- 内存区域操作 ----
 
   static const ULONG *ProtectTable() {
     static const ULONG Table[] = {PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE,
@@ -4950,4 +4786,4 @@ std::unique_ptr<TuiPage> MakeMemoryPage(int Index) {
   return std::make_unique<MemoryPage>(Index);
 }
 
-} // namespace AegisNT::Tui
+} // 命名空间 AegisNT::Tui

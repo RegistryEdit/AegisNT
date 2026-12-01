@@ -1,11 +1,12 @@
-"""Win32 integration tests against the built terminal in an isolated app folder.
+"""在隔离应用目录中，针对构建出的终端执行 Win32 集成测试。
 
-Never sends global keystrokes, uses real credentials, or loads test drivers.
-Run: python Tests/terminal_smoke.py
+绝不发送全局按键、使用真实凭据或加载测试驱动。
+运行：python Tests/terminal_smoke.py
 """
 import ctypes as C
 from ctypes import wintypes as W
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -46,22 +47,24 @@ K.ReadConsoleOutputW.argtypes = [W.HANDLE, C.POINTER(CELL), COORD, COORD, C.POIN
 K.WriteConsoleInputW.argtypes = [W.HANDLE, C.POINTER(INPUT), W.DWORD, C.POINTER(W.DWORD)]
 U.ShowWindow.argtypes = [W.HWND, C.c_int]
 
-def prepare(language="en_US"):
+def prepare(language="en_US", executable=None):
     APP.mkdir(parents=True, exist_ok=True)
-    for src in [ROOT / "Bin" / "AegisNT.exe", *(ROOT / "Bin").glob("*.dll")]:
-        # Windows may briefly retain the image section after a test process
-        # reports exit. Retry only sharing violations, with a bounded deadline.
+    build_exe = Path(executable or os.environ.get("AEGISNT_TEST_EXE", ROOT / "Bin" / "AegisNT.exe"))
+    build_dir = build_exe.parent
+    for src in [build_exe, *build_dir.glob("*.dll")]:
+        # 测试进程报告退出后，Windows 可能仍短暂保留映像节。
+        # 仅对共享冲突重试，并设置明确的截止时间。
         deadline = time.monotonic() + 3
         while True:
             try:
-                shutil.copy2(src, APP / src.name)
+                shutil.copy2(src, APP / ("AegisNT.exe" if src == build_exe else src.name))
                 break
             except PermissionError as error:
                 if error.winerror != 32 or time.monotonic() >= deadline:
                     raise
                 time.sleep(.1)
     for directory in ("platforms", "styles", "imageformats"):
-        src = ROOT / "Bin" / directory
+        src = build_dir / directory
         if src.exists():
             shutil.copytree(src, APP / directory, dirs_exist_ok=True)
     (APP / "Data").mkdir(exist_ok=True)
@@ -72,7 +75,6 @@ def prepare(language="en_US"):
         "Account": {"IsLoggedIn": True, "UserName": "stale-test-user", "Token": "invalid-test-token", "AutoLogin": False, "SaveCredentials": False},
         "Drivers": {"AutoLoad": False, "Paths": []},
         "Modules": {"AutoLoad": False, "Paths": []},
-        "LicenseServer": {"Address": "http://127.0.0.1:1"},
     }
     (APP / "Data" / "Config.json").write_text(json.dumps(config), encoding="utf-8")
 
@@ -102,8 +104,8 @@ class Terminal:
         rect = RECT(0, start, info.size.X - 1, start + height - 1)
         if not K.ReadConsoleOutputW(self.output, cells, COORD(info.size.X, height), COORD(0, 0), C.byref(rect)):
             raise C.WinError(C.get_last_error())
-        # ReadConsoleOutputCharacterW returns characters, not display cells;
-        # splitting that string at the buffer width breaks CJK row boundaries.
+        # ReadConsoleOutputCharacterW 返回字符，而非显示单元；
+        # 按缓冲区宽度切分该字符串会破坏中日韩字符的行边界。
         lines = []
         for y in range(height):
             line = "".join(cell.char.wide or " " for cell in cells[y*info.size.X:(y+1)*info.size.X]
@@ -127,7 +129,7 @@ class Terminal:
         if not K.WriteConsoleInputW(self.input, events, 2, C.byref(n)):
             raise C.WinError(C.get_last_error())
     def send(self, text):
-        # Send UTF-16 units; pasted lines stay in the native input buffer.
+        # 发送 UTF-16 代码单元；粘贴的行保留在原生输入缓冲区中。
         units = text.encode("utf-16-le")
         for i in range(0, len(units), 2):
             char = chr(int.from_bytes(units[i:i+2], "little"))

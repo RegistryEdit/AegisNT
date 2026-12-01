@@ -1,14 +1,16 @@
-// ============================================================
+﻿// ============================================================
 // AegisNT 主程序入口（单翻译单元）
 // ------------------------------------------------------------
-// 本文件采用 unity build 方式组织：通过 #include 并入 Source/UI/Pages/
+// 本文件采用合并编译方式组织：通过 #include 并入 Source/UI/Pages/
 // 各页面实现、Source/Core 的配置/负载/模块运行时、Platform/ 的
 // 驱动调用封装等，最终形成单一 main() 可执行文件。
 // 全局共享状态集中在 AegisNT::ApplicationContext()（见
 // Source/AppContext.h），页面之间通过该上下文与事件监听器解耦。
 // ============================================================
+#include "Source/UI/Pages/MemoryRangeEditor.h"
 #include <QAction>
 #include <QApplication>
+#include <QCache>
 #include <QClipboard>
 #include <QComboBox>
 #include <QCompleter>
@@ -23,6 +25,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFileIconProvider>
 #include <QFileSystemModel>
 #include <QFont>
 #include <QFrame>
@@ -53,6 +56,7 @@
 #include <QLocalSocket>
 #include <QPaintEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPixmap>
 #include <QPointer>
 #include <QProcess>
@@ -136,6 +140,7 @@
 #include <wmistr.h>
 #include <ws2tcpip.h>
 #include <iphlpapi.h>
+#include <psapi.h>
 #include <dwmapi.h>
 #include <winioctl.h>
 #include <winternl.h>
@@ -164,19 +169,37 @@
 #include "Platform/AegisCoreCall.h"
 #include "Platform/NetMon.h"
 #include "Platform/ProcessCtl.h"
+#include "Platform/ProcessEfficiency.h"
 #include "Platform/UserProcessCtl.h"
 #include "Platform/UserSecurityInfo.h"
 #include "Source/AppContext.h"
+#include "Source/Core/Configuration/ServerEndpoints.h"
+#include "Source/Core/Runtime/AsyncStartupTask.h"
+#include "Source/Core/Runtime/RuntimePaths.h"
+#include "Source/Core/Runtime/AegisEntry.h"
+#include "Source/UI/Common/RuntimeLanguage.h"
+#include "Source/Services/OperationTasks.h"
+#include "Source/Services/BackgroundWorkers.h"
+#include "Source/Services/FileOperationService.h"
+#include "Source/UI/Common/Widgets/OperationModeDialog.h"
+#include "Source/Services/SystemOperations.h"
+#include "Source/Services/MemoryScan.h"
+#include "Source/Services/ModuleManifest.h"
 #include "Source/Core/Module/ModuleService.h"
 #include "Source/UI/Common/Base/PageBase.h"
 #include "Source/UI/Common/Widgets/RefreshControl.h"
 #include "Source/UI/Common/Widgets/DebouncedSearchEdit.h"
 #include "Source/UI/Common/Widgets/FluentCompatibility.h"
+#include "Source/UI/Common/Widgets/NlWorkspace.h"
+#include "Source/UI/Common/Widgets/NlQtBridge.h"
 #include "Source/UI/Common/Widgets/FluentTitleBar.h"
 #include "Source/UI/Common/Widgets/LiquidGlassFrame.h"
+#include "Source/UI/Common/Widgets/DynamicIsland.h"
+#include "Platform/CpuUsageSampler.h"
 #include "Source/UI/Common/Widgets/ThemeBackdrop.h"
 #include "Platform/LiquidGlassBackdrop.h"
 #include "Source/UI/Pages/KernelResearch.h"
+#include "Source/UI/Pages/KernelDiagnosticsPage.h"
 #include "Source/UI/Pages/HandleAccessData.h"
 #include "Source/UI/Pages/PageFactory.h"
 #include "Source/UI/Pages/PageRegistry.h"
@@ -187,6 +210,7 @@
 #include <atomic>
 #include <chrono>
 #include <clocale>
+#include <cmath>
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
@@ -209,9 +233,9 @@
 #include <openssl/evp.h>
 #include <openssl/rand.h>
 
-// 控制台前端头文件：必须在全局作用域包含（系统头不能落进匿名 namespace，
+// 控制台前端头文件：必须在全局作用域包含（系统头不能落进匿名命名空间，
 // 否则 <span> 那类模板实例化会编译失败）。
-// 实现在 Source/Tui/*.cpp，由本文件在匿名 namespace 关闭之后 unity 包含，
+// 实现在 Source/Tui/*.cpp，由本文件在匿名命名空间关闭之后合并编译包含，
 // 因此这里只拿到声明，main() / AegisNTWindow / .inc 助手可以提前调用。
 #include "Source/Tui/TuiAsync.h"
 #include "Source/Tui/TuiConsole.h"
@@ -219,6 +243,7 @@
 #include "Source/Tui/TuiPages.h"
 #include "Source/Tui/TuiSync.h"
 #include "Source/Tui/TuiWidgets.h"
+#include "Source/UI/Chat/ChatWindow.h"
 
 #pragma comment(lib, "Advapi32.lib")
 #pragma comment(lib, "Dwmapi.lib")
@@ -999,7 +1024,7 @@ QString MonitorTimestamp(const FILETIME &Timestamp);
 QString MonitorTimestamp(const LARGE_INTEGER &Timestamp);
 
 QString ConfigurationPath() {
-  return QCoreApplication::applicationDirPath() + "/Data/Config.json";
+  return AegisRuntimeDirPath() + "/Data/Config.json";
 }
 
 void AppendConsoleOutput(const QString &Text);
@@ -1027,7 +1052,7 @@ FluentLabelBase *MakeLabel(const QString &Text, int PixelSize,
     EffectiveColor = MutedTextColor();
   } else if (Color == KAccent) {
     Label->setProperty("TextRole", "Accent");
-    EffectiveColor = ConfiguredColor("AccentColor", KAccent);
+    EffectiveColor = CurrentThemePalette().Accent;
   }
   Label->setProperty("ThemeBasePixelSize", PixelSize);
   Label->setTextColor(EffectiveColor, EffectiveColor);
@@ -1035,13 +1060,16 @@ FluentLabelBase *MakeLabel(const QString &Text, int PixelSize,
 }
 
 IconWidget *MakeGlyph(Fluent::IconType Glyph, int IconSize) {
-  auto *Icon = new IconWidget(Fluent::coloredIcon(Glyph, KAccent, KAccent));
+  const QIcon Image = Fluent::coloredIcon(Glyph, KAccent, KAccent);
+  auto *Icon = new IconWidget(Image);
+  Icon->setProperty("NlIcon", Image);
+  Icon->setProperty("NlIconKind", static_cast<int>(Glyph));
   Icon->setFixedSize(IconSize, IconSize);
   return Icon;
 }
 
 QString ApplicationIconPath() {
-  return QCoreApplication::applicationDirPath() + "/Data/ICON.png";
+  return AegisRuntimeDirPath() + "/Data/ICON.png";
 }
 
 int ColorDistanceSquared(QRgb Left, QRgb Right) {
@@ -1273,6 +1301,9 @@ public:
                   const QString &Description, const QString &Value,
                   QWidget *Parent = nullptr)
       : LiquidGlassCard(Parent) {
+    setObjectName("NlInformationItem");
+    setProperty("NlIcon", Fluent::coloredIcon(Glyph, KAccent, KAccent));
+    setProperty("NlIconKind", static_cast<int>(Glyph));
     setBorderRadius(8);
     setMinimumHeight(88);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
@@ -1303,18 +1334,28 @@ public:
     TextLayout->setSpacing(4);
     auto *TitleLabel = MakeLabel(Title, 14, KTextPrimary, QFont::DemiBold);
     auto *DescriptionLabel = MakeLabel(Description, 12, KTextMuted);
+    TitleLabel->setObjectName("NlTitle");
+    DescriptionLabel->setObjectName("NlDescription");
     DescriptionLabel->setWordWrap(true);
     TextLayout->addWidget(TitleLabel);
     TextLayout->addWidget(DescriptionLabel);
     Layout->addLayout(TextLayout, 1);
 
-    auto *ValueLabel = MakeLabel(Value, 14, KTextPrimary, QFont::Medium);
+    ValueLabel = MakeLabel(Value, 14, KTextPrimary, QFont::Medium);
+    ValueLabel->setObjectName("NlValue");
     ValueLabel->setAlignment(Qt::AlignRight | Qt::AlignTop);
     ValueLabel->setWordWrap(true);
     ValueLabel->setMinimumWidth(150);
     ValueLabel->setMaximumWidth(360);
     Layout->addWidget(ValueLabel);
   }
+
+  void SetValue(const QString &Value) {
+    AegisNT::SetLocalizedText(ValueLabel, Value);
+  }
+
+private:
+  QLabel *ValueLabel = nullptr;
 };
 
 class InformationSectionHeader final : public QWidget {
@@ -1457,8 +1498,7 @@ QString QueryNpcap() {
 }
 
 QString CertificateState() {
-  const QString Path =
-      QCoreApplication::applicationDirPath() + "/Data/CA_CERT.pem";
+  const QString Path = AegisRuntimeDirPath() + "/Data/CA_CERT.pem";
   return QFileInfo::exists(Path) ? "Certificate available"
                                  : "CA_CERT.pem not found";
 }
@@ -1476,7 +1516,14 @@ QString FormatBytes(quint64 Bytes) {
 }
 
 QString FormatRate(quint64 BytesPerSecond) {
-  return FormatBytes(BytesPerSecond) + "/s";
+  static const char *Units[] = {"B/s", "KiB/s", "MiB/s", "GiB/s", "TiB/s"};
+  double Value = static_cast<double>(BytesPerSecond);
+  int Unit = 0;
+  while (Value >= 1024.0 && Unit < 4) {
+    Value /= 1024.0;
+    ++Unit;
+  }
+  return QString::number(Value, 'f', Unit == 0 ? 0 : 1) + " " + Units[Unit];
 }
 
 QString RegistryStringValue(HKEY RootKey, const wchar_t *SubKey,
@@ -1618,12 +1665,25 @@ QString QueryMemoryInstalled() {
   return FormatBytes(static_cast<quint64>(Memory.ullTotalPhys));
 }
 
+QString QueryWindowsVolumePath() {
+  std::vector<wchar_t> Directory(32768);
+  const UINT Length = GetWindowsDirectoryW(Directory.data(),
+                                           static_cast<UINT>(Directory.size()));
+  return Length > 0 && Length < Directory.size()
+             ? QString::fromWCharArray(Directory.data(), static_cast<int>(Length))
+             : QString();
+}
+
 QString QuerySystemDriveSummary() {
-  const QStorageInfo Storage(QCoreApplication::applicationDirPath());
-  if (!Storage.isValid() || !Storage.isReady())
+  const QString WindowsDirectory = QueryWindowsVolumePath();
+  if (WindowsDirectory.isEmpty())
+    return "Unknown";
+  const QStorageInfo Storage(WindowsDirectory);
+  if (!Storage.isValid() || !Storage.isReady() || Storage.bytesTotal() <= 0 ||
+      Storage.bytesFree() < 0 || Storage.bytesFree() > Storage.bytesTotal())
     return "Unknown";
   const quint64 Total = static_cast<quint64>(Storage.bytesTotal());
-  const quint64 Free = static_cast<quint64>(Storage.bytesAvailable());
+  const quint64 Free = static_cast<quint64>(Storage.bytesFree());
   const quint64 Used = Total > Free ? Total - Free : 0;
   return QString("%1  |  %2 used")
       .arg(QDir::toNativeSeparators(Storage.rootPath()), FormatBytes(Used));
@@ -1650,8 +1710,15 @@ QString FormatDuration(quint64 Milliseconds) {
 }
 
 struct NetworkTrafficSnapshot {
+  struct InterfaceCounters {
+    quint64 InBytes = 0;
+    quint64 OutBytes = 0;
+  };
   quint64 InBytes = 0;
   quint64 OutBytes = 0;
+  bool Available = false;
+  bool PhysicalOnly = false;
+  QHash<quint64, InterfaceCounters> Interfaces;
 };
 
 NetworkTrafficSnapshot QueryNetworkTrafficSnapshot() {
@@ -1659,19 +1726,100 @@ NetworkTrafficSnapshot QueryNetworkTrafficSnapshot() {
   PMIB_IF_TABLE2 Table = nullptr;
   if (GetIfTable2(&Table) != NO_ERROR || !Table)
     return Snapshot;
+  const std::unique_ptr<MIB_IF_TABLE2, decltype(&FreeMibTable)> TableOwner(
+      Table, &FreeMibTable);
 
+  const auto Eligible = [](const MIB_IF_ROW2 &Row) {
+    return !Row.InterfaceAndOperStatusFlags.FilterInterface &&
+           Row.Type != IF_TYPE_SOFTWARE_LOOPBACK &&
+           Row.OperStatus == IfOperStatusUp &&
+           Row.MediaConnectState == MediaConnectStateConnected;
+  };
   for (ULONG Index = 0; Index < Table->NumEntries; ++Index) {
     const MIB_IF_ROW2 &Row = Table->Table[Index];
-    if (Row.InterfaceAndOperStatusFlags.FilterInterface ||
-        Row.Type == IF_TYPE_SOFTWARE_LOOPBACK ||
-        Row.MediaConnectState != MediaConnectStateConnected)
+    if (Eligible(Row) && Row.InterfaceAndOperStatusFlags.HardwareInterface) {
+      Snapshot.PhysicalOnly = true;
+      break;
+    }
+  }
+  for (ULONG Index = 0; Index < Table->NumEntries; ++Index) {
+    const MIB_IF_ROW2 &Row = Table->Table[Index];
+    if (!Eligible(Row) ||
+        (Snapshot.PhysicalOnly && !Row.InterfaceAndOperStatusFlags.HardwareInterface))
       continue;
     Snapshot.InBytes += Row.InOctets;
     Snapshot.OutBytes += Row.OutOctets;
+    Snapshot.Interfaces.insert(Row.InterfaceLuid.Value, {Row.InOctets, Row.OutOctets});
   }
-  FreeMibTable(Table);
+  Snapshot.Available = true;
   return Snapshot;
 }
+
+struct NetworkTrafficRateSample {
+  bool Available = false;
+  quint64 ReceiveRate = 0;
+  quint64 SendRate = 0;
+  qint64 IntervalMs = 0;
+};
+
+class NetworkTrafficRateSampler {
+public:
+  NetworkTrafficRateSample Sample(const NetworkTrafficSnapshot &Current,
+                                  qint64 SampleTimeMs) {
+    NetworkTrafficRateSample Result;
+    if (!Current.Available || SampleTimeMs <= 0) {
+      Reset();
+      return Result;
+    }
+
+    const qint64 ElapsedMs = PreviousSampleTime > 0
+                                ? SampleTimeMs - PreviousSampleTime : 0;
+    bool Valid = PreviousNetwork.Available && ElapsedMs > 0 &&
+                 Current.PhysicalOnly == PreviousNetwork.PhysicalOnly &&
+                 Current.Interfaces.size() == PreviousNetwork.Interfaces.size();
+    long double ReceivedBytes = 0, SentBytes = 0;
+    if (Valid) {
+      for (auto Entry = Current.Interfaces.cbegin();
+           Entry != Current.Interfaces.cend(); ++Entry) {
+        const auto Previous = PreviousNetwork.Interfaces.constFind(Entry.key());
+        if (Previous == PreviousNetwork.Interfaces.cend() ||
+            Entry->InBytes < Previous->InBytes ||
+            Entry->OutBytes < Previous->OutBytes) {
+          Valid = false;
+          break;
+        }
+        ReceivedBytes += Entry->InBytes - Previous->InBytes;
+        SentBytes += Entry->OutBytes - Previous->OutBytes;
+      }
+    }
+    // 差分只在相同网卡集合且计数器未回退时成立，避免热插拔、VPN
+    // 切换或计数器重置把累计字节伪装成瞬时流量。
+    if (Valid) {
+      const auto ToRate = [ElapsedMs](long double Bytes) -> quint64 {
+        const long double Value = Bytes * 1000.0L / ElapsedMs;
+        const auto Maximum = std::numeric_limits<quint64>::max();
+        return Value >= static_cast<long double>(Maximum)
+                   ? Maximum : static_cast<quint64>(Value);
+      };
+      Result.Available = true;
+      Result.ReceiveRate = ToRate(ReceivedBytes);
+      Result.SendRate = ToRate(SentBytes);
+      Result.IntervalMs = ElapsedMs;
+    }
+    PreviousNetwork = Current;
+    PreviousSampleTime = SampleTimeMs;
+    return Result;
+  }
+
+  void Reset() {
+    PreviousNetwork = {};
+    PreviousSampleTime = 0;
+  }
+
+private:
+  NetworkTrafficSnapshot PreviousNetwork;
+  qint64 PreviousSampleTime = 0;
+};
 
 struct PaintThemeSnapshot {
   bool DarkMode = false;
@@ -1696,23 +1844,120 @@ PaintThemeSnapshot QueryPaintTheme() {
 class CircularGaugeWidget final : public QWidget {
 public:
   explicit CircularGaugeWidget(QWidget *Parent = nullptr) : QWidget(Parent) {
+    setObjectName("NlCircularGauge");
     setFixedSize(118, 118);
+    setProperty("NlGaugeMode", "percent");
+    setProperty("NlGaugeAvailable", false);
+    setProperty("NlGaugePercent", -1);
+    setProperty("NlGaugeValue", QString::fromUtf8("—"));
+    setProperty("NlGaugeHistoryUnit", "%");
   }
 
-  void SetValue(int Value, const QString &Text) {
-    Percent = std::clamp(Value, 0, 100);
-    CenterText = Text;
+  void SetValue(int Value, const QString &Text, qint64 SampleTime = 0) {
+    if (RateMode)
+      ClearHistory();
+    RateMode = false;
+    Available = Value >= 0;
+    Percent = Available ? std::clamp(Value, 0, 100) : -1;
+    CenterTextSource = Text;
+    CenterText = AegisNT::TranslateText(Text);
+    ValueText = Available ? QString::number(Percent) + "%" : QString::fromUtf8("—");
+    SecondaryValueText.clear();
+    PublishState("percent", "%");
+    setProperty("NlGaugeReceiveRate", QVariant());
+    setProperty("NlGaugeSendRate", QVariant());
+    RecordSample(Percent, -1, SampleTime);
+    update();
+  }
+
+  void SetRate(bool Valid, quint64 Receive, quint64 Send, const QString &Text,
+               qint64 SampleTime, qint64 IntervalMs) {
+    if (!RateMode)
+      ClearHistory();
+    RateMode = true;
+    Available = Valid;
+    Percent = -1;
+    CenterTextSource = Text;
+    CenterText = AegisNT::TranslateText(Text);
+    ValueText = Valid ? FormatRate(Receive) : QString::fromUtf8("—");
+    SecondaryValueText = Valid ? FormatRate(Send) : QString::fromUtf8("—");
+    PublishState("rate", "B/s");
+    setProperty("NlGaugeReceiveRate", Valid ? QVariant::fromValue<qulonglong>(Receive) : QVariant());
+    setProperty("NlGaugeSendRate", Valid ? QVariant::fromValue<qulonglong>(Send) : QVariant());
+    RecordSample(Valid ? static_cast<double>(Receive) : -1,
+                 Valid ? static_cast<double>(Send) : -1, SampleTime);
+    setProperty("NlGaugeSampleIntervalMs", std::max<qint64>(0, IntervalMs));
     update();
   }
 
 protected:
+  void changeEvent(QEvent *Event) override {
+    if (Event->type() == QEvent::LanguageChange) {
+      CenterText = AegisNT::TranslateText(CenterTextSource);
+      setProperty("NlGaugeText", CenterText);
+      update();
+    }
+    QWidget::changeEvent(Event);
+  }
+
   void paintEvent(QPaintEvent *Event) override {
     Q_UNUSED(Event);
     QPainter Painter(this);
     Painter.setRenderHint(QPainter::Antialiasing, true);
+    const PaintThemeSnapshot Theme = QueryPaintTheme();
+
+    if (RateMode) {
+      // Throughput has no percentage denominator. Display the measured rates
+      // and a linear, explicitly labelled history scale instead of a ring.
+      QFont RateFont = font();
+      RateFont.setPixelSize(12);
+      RateFont.setWeight(QFont::DemiBold);
+      Painter.setFont(RateFont);
+      Painter.setPen(Theme.Accent);
+      Painter.drawText(QRectF(3, 3, width() - 6, 22), Qt::AlignLeft | Qt::AlignVCenter,
+                       QString::fromUtf8("↓ ") + ValueText);
+      Painter.setPen(MutedTextColor());
+      Painter.drawText(QRectF(3, 26, width() - 6, 22), Qt::AlignLeft | Qt::AlignVCenter,
+                       QString::fromUtf8("↑ ") + SecondaryValueText);
+      const QRectF Plot(3, 56, width() - 6, 37);
+      double Ceiling = 1;
+      for (const auto &Value : History) Ceiling = std::max(Ceiling, Value.toDouble());
+      for (const auto &Value : SecondaryHistory) Ceiling = std::max(Ceiling, Value.toDouble());
+      Painter.setPen(QColor(130, 145, 165, Theme.DarkMode ? 70 : 100));
+      Painter.drawLine(Plot.bottomLeft(), Plot.bottomRight());
+      const auto DrawSeries = [&](const QVariantList &Values, const QColor &Color) {
+        if (Values.size() < 2) return;
+        QPainterPath Path;
+        bool Connected = false;
+        const qint64 FirstTime = SampleTimes.first().toLongLong();
+        const qint64 TimeSpan = SampleTimes.last().toLongLong() - FirstTime;
+        for (int I = 0; I < Values.size(); ++I) {
+          const double Value = Values[I].toDouble();
+          if (Value < 0) { Connected = false; continue; }
+          const double Position = TimeSpan > 0
+              ? static_cast<double>(SampleTimes[I].toLongLong() - FirstTime) / TimeSpan
+              : static_cast<double>(I) / (Values.size() - 1);
+          const QPointF Point(Plot.left() + Position * Plot.width(),
+                              Plot.bottom() - Plot.height() * Value / Ceiling);
+          if (Connected) Path.lineTo(Point); else Path.moveTo(Point);
+          Connected = true;
+        }
+        Painter.setPen(QPen(Color, 1.5));
+        Painter.drawPath(Path);
+      };
+      DrawSeries(History, Theme.Accent);
+      DrawSeries(SecondaryHistory, MutedTextColor());
+      QFont AxisFont = font(); AxisFont.setPixelSize(9);
+      Painter.setFont(AxisFont); Painter.setPen(MutedTextColor());
+      const quint64 AxisMaximum = Ceiling >= static_cast<double>(std::numeric_limits<quint64>::max())
+          ? std::numeric_limits<quint64>::max()
+          : static_cast<quint64>(std::ceil(Ceiling));
+      Painter.drawText(QRectF(3, 97, width() - 6, 18), Qt::AlignLeft | Qt::AlignVCenter,
+                       "0 – " + FormatRate(AxisMaximum));
+      return;
+    }
 
     const QRectF RingRect(12.0, 12.0, width() - 24.0, height() - 24.0);
-    const PaintThemeSnapshot Theme = QueryPaintTheme();
     QPen TrackPen(QColor(160, 160, 160, Theme.DarkMode ? 48 : 36), 10.0,
                   Qt::SolidLine, Qt::RoundCap);
     Painter.setPen(TrackPen);
@@ -1726,7 +1971,8 @@ protected:
 
     QPen ValuePen(Accent, 10.0, Qt::SolidLine, Qt::RoundCap);
     Painter.setPen(ValuePen);
-    Painter.drawArc(RingRect, 225 * 16, -qRound(270.0 * Percent / 100.0) * 16);
+    if (Available)
+      Painter.drawArc(RingRect, 225 * 16, -qRound(270.0 * Percent / 100.0) * 16);
 
     Painter.setPen(PrimaryTextColor());
     QFont PercentFont = font();
@@ -1734,7 +1980,7 @@ protected:
     PercentFont.setWeight(QFont::DemiBold);
     Painter.setFont(PercentFont);
     Painter.drawText(rect().adjusted(0, 8, 0, -8), Qt::AlignCenter,
-                     QString::number(Percent) + "%");
+                     ValueText);
 
     Painter.setPen(MutedTextColor());
     QFont CaptionFont = font();
@@ -1745,8 +1991,44 @@ protected:
   }
 
 private:
-  int Percent = 0;
+  void ClearHistory() {
+    History.clear();
+    SecondaryHistory.clear();
+    SampleTimes.clear();
+  }
+
+  void PublishState(const char *Mode, const char *Unit) {
+    setProperty("NlGaugeMode", Mode);
+    setProperty("NlGaugeAvailable", Available);
+    setProperty("NlGaugePercent", Percent);
+    setProperty("NlGaugeValue", ValueText);
+    setProperty("NlGaugeSecondaryValue", SecondaryValueText);
+    setProperty("NlGaugeText", CenterText);
+    setProperty("NlGaugeHistoryUnit", Unit);
+  }
+
+  void RecordSample(double Value, double Secondary, qint64 SampleTime) {
+    if (SampleTime <= 0) SampleTime = static_cast<qint64>(GetTickCount64());
+    const qint64 Previous = SampleTimes.isEmpty() ? 0 : SampleTimes.last().toLongLong();
+    History.append(Value);
+    SecondaryHistory.append(Secondary);
+    SampleTimes.append(SampleTime);
+    while (History.size() > 60) {
+      History.removeFirst(); SecondaryHistory.removeFirst(); SampleTimes.removeFirst();
+    }
+    setProperty("NlGaugeHistory", History);
+    setProperty("NlGaugeSecondaryHistory", SecondaryHistory);
+    setProperty("NlGaugeHistoryTimes", SampleTimes);
+    setProperty("NlGaugeSampleTimeMs", SampleTime);
+    setProperty("NlGaugeSampleIntervalMs", Previous ? std::max<qint64>(0, SampleTime - Previous) : 0);
+  }
+
+  bool RateMode = false, Available = false;
+  int Percent = -1;
+  QString CenterTextSource;
   QString CenterText;
+  QString ValueText = QString::fromUtf8("—"), SecondaryValueText;
+  QVariantList History, SecondaryHistory, SampleTimes;
 };
 
 class PerformanceDashboardCard final : public LiquidGlassCard {
@@ -1755,6 +2037,10 @@ public:
                            const QString &Description,
                            QWidget *Parent = nullptr)
       : LiquidGlassCard(Parent) {
+    setObjectName("NlPerformanceCard");
+    setProperty("NlIcon", Fluent::coloredIcon(Glyph, KAccent, KAccent));
+    setProperty("NlIconKind", static_cast<int>(Glyph));
+    setProperty("NlDashboardExpanded", true);
     setBorderRadius(8);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 
@@ -1770,18 +2056,24 @@ public:
     auto *TitleLayout = new QVBoxLayout;
     TitleLayout->setContentsMargins(0, 0, 0, 0);
     TitleLayout->setSpacing(2);
-    TitleLayout->addWidget(MakeLabel(Title, 14, KTextPrimary, QFont::DemiBold));
+    auto *TitleLabel = MakeLabel(Title, 14, KTextPrimary, QFont::DemiBold);
+    TitleLabel->setObjectName("NlDashboardTitle");
+    TitleLayout->addWidget(TitleLabel);
     auto *DescriptionLabel = MakeLabel(Description, 11, KTextMuted);
+    DescriptionLabel->setObjectName("NlDashboardDescription");
     DescriptionLabel->setWordWrap(true);
     TitleLayout->addWidget(DescriptionLabel);
     Header->addLayout(TitleLayout, 1);
 
-    SummaryLabel = MakeLabel("0%", 16, KAccent, QFont::DemiBold);
+    SummaryLabel = MakeLabel("Unknown", 16, KAccent, QFont::DemiBold);
+    SummaryLabel->setObjectName("NlDashboardSummary");
     SummaryLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     SummaryLabel->setMinimumWidth(96);
     Header->addWidget(SummaryLabel);
 
-    ToggleButton = new PushButton("Collapse");
+    ToggleButton = new PushButton;
+    ToggleButton->setObjectName("NlDashboardToggle");
+    AegisNT::SetLocalizedText(ToggleButton, "Collapse");
     ToggleButton->setCursor(Qt::PointingHandCursor);
     ToggleButton->setMinimumHeight(30);
     ToggleButton->setMinimumWidth(88);
@@ -1802,6 +2094,9 @@ public:
     DetailPrimary = MakeLabel("-", 12, KTextPrimary, QFont::Medium);
     DetailSecondary = MakeLabel("-", 11, KTextMuted);
     DetailTertiary = MakeLabel("-", 11, KTextMuted);
+    DetailPrimary->setObjectName("NlDashboardPrimary");
+    DetailSecondary->setObjectName("NlDashboardSecondary");
+    DetailTertiary->setObjectName("NlDashboardTertiary");
     DetailPrimary->setWordWrap(true);
     DetailSecondary->setWordWrap(true);
     DetailTertiary->setWordWrap(true);
@@ -1822,8 +2117,9 @@ public:
 
   void SetExpanded(bool Value) {
     Expanded = Value;
+    setProperty("NlDashboardExpanded", Expanded);
     Body->setVisible(Expanded);
-    ToggleButton->setText(Expanded ? "Collapse" : "Expand");
+    AegisNT::SetLocalizedText(ToggleButton, Expanded ? "Collapse" : "Expand");
   }
 
   bool IsExpanded() const { return Expanded; }
@@ -1834,13 +2130,24 @@ public:
 
   void UpdateDashboard(int Percent, const QString &Summary,
                        const QString &Primary, const QString &Secondary,
-                       const QString &Tertiary) {
-    const int SafePercent = std::clamp(Percent, 0, 100);
-    SummaryLabel->setText(Summary);
-    Gauge->SetValue(SafePercent, Summary);
-    DetailPrimary->setText(Primary);
-    DetailSecondary->setText(Secondary);
-    DetailTertiary->setText(Tertiary);
+                       const QString &Tertiary,
+                       const QString &GaugeCaption = {}, qint64 SampleTime = 0) {
+    AegisNT::SetLocalizedText(SummaryLabel, Summary);
+    Gauge->SetValue(Percent, GaugeCaption.isEmpty() ? Summary : GaugeCaption, SampleTime);
+    AegisNT::SetLocalizedText(DetailPrimary, Primary);
+    AegisNT::SetLocalizedText(DetailSecondary, Secondary);
+    AegisNT::SetLocalizedText(DetailTertiary, Tertiary);
+  }
+
+  void UpdateRateDashboard(bool Available, quint64 ReceiveRate, quint64 SendRate,
+                           const QString &Summary, const QString &Primary,
+                           const QString &Secondary, const QString &Tertiary,
+                           qint64 SampleTime = 0, qint64 IntervalMs = 0) {
+    AegisNT::SetLocalizedText(SummaryLabel, Summary);
+    Gauge->SetRate(Available, ReceiveRate, SendRate, "Receive / transmit", SampleTime, IntervalMs);
+    AegisNT::SetLocalizedText(DetailPrimary, Primary);
+    AegisNT::SetLocalizedText(DetailSecondary, Secondary);
+    AegisNT::SetLocalizedText(DetailTertiary, Tertiary);
   }
 
 private:
@@ -1857,6 +2164,7 @@ private:
 
 TableWidget *MakeTable(const QStringList &Headers) {
   auto *Table = new TableWidget;
+  AegisNT::InstallTableTranslation(Table);
   InstallFluentScrollBar(Table, Qt::Vertical);
   InstallFluentScrollBar(Table, Qt::Horizontal);
   Table->setColumnCount(Headers.size());
@@ -1887,7 +2195,7 @@ TableWidget *MakeTable(const QStringList &Headers) {
                   ? Table->horizontalHeaderItem(Column)->text()
                   : QString("Column %1").arg(Column + 1);
           const QTableWidgetItem *Item = Table->item(Row, Column);
-          const QString Value = Item ? Item->text() : QString();
+          const QString Value = Item ? AegisNT::DisplayTableText(Table->model()->index(Row, Column)) : QString();
           Lines.append(QString("%1: %2").arg(Header, Value.isEmpty() ? "(empty)"
                                                                      : Value));
         }
@@ -1931,6 +2239,26 @@ void ConfigurePageLayout(QVBoxLayout *Layout,
     return;
   Layout->setContentsMargins(0, 0, 0, 0);
   Layout->setSpacing(Spacing);
+}
+
+LiquidGlassFrame *AddSettingRow(QVBoxLayout *Layout, const QString &Title,
+                                const QString &Description, QWidget *Control) {
+  auto *Row = new LiquidGlassFrame;
+  Row->EnableHighlight();
+  Row->setObjectName("settingRow");
+  Row->setMinimumHeight(64);
+  auto *RowLayout = new QHBoxLayout(Row);
+  RowLayout->setContentsMargins(16, 8, 16, 8);
+  auto *TextLayout = new QVBoxLayout;
+  TextLayout->setSpacing(2);
+  TextLayout->addWidget(MakeLabel(Title, 12, KTextPrimary, QFont::DemiBold));
+  auto *Caption = MakeLabel(Description, 10, KTextMuted);
+  Caption->setWordWrap(true);
+  TextLayout->addWidget(Caption);
+  RowLayout->addLayout(TextLayout, 1);
+  RowLayout->addWidget(Control);
+  Layout->addWidget(Row);
+  return Row;
 }
 
 void ConfigureSearchLineEdit(SearchLineEdit *Edit, const QString &Placeholder,
@@ -2040,6 +2368,7 @@ void ShowNotice(QWidget *Parent, InfoBar::Type Type, const QString &Title,
     const QString Prefix = Type == InfoBar::Type::ERROR ? "[!]" : "[WARN]";
     AppendConsoleOutput(QString("%1 %2: %3\n").arg(Prefix, Title, Detail));
   }
+  if (AegisNT::NlQtBridge::Notify(Parent, Title, Content)) return;
   QWidget *Target = Parent ? Parent->window() : QApplication::activeWindow();
   InfoBar::newInfoBar(Type, Title, Content, Qt::Horizontal, true, 3500,
                       InfoBar::Position::TOP_RIGHT, Target);
@@ -2060,7 +2389,7 @@ void ShowWarningNotice(QWidget *Parent, const QString &Title,
   ShowNotice(Parent, InfoBar::Type::WARNING, Title, Content, WriteToConsole);
 }
 
-// 页面(unity build 中先于主窗口定义)通过此钩子发托盘气泡,
+// 页面(合并编译中先于主窗口定义)通过此钩子发托盘气泡,
 // 主窗口 SetupTrayIcon 时注册实际实现。
 static std::function<void(const QString &)> G_TrayNotifier;
 void AegisNotifyTray(const QString &Message) {
@@ -2071,9 +2400,16 @@ void AegisNotifyTray(const QString &Message) {
 // 设置页改完热键配置后由此通知主窗口重新注册(页面先于主窗口定义,
 // 无法直接引用窗口类型)。主窗口构造时注册实现。
 static std::function<QString()> G_HotkeyReapplier;
+static std::function<QString()> G_ChatHotkeyReapplier;
 QString ApplyRuntimeHotkeyConfiguration() {
   if (G_HotkeyReapplier)
     return G_HotkeyReapplier();
+  return QStringLiteral("The main window is not ready to register a hotkey.");
+}
+
+QString ApplyRuntimeChatHotkeyConfiguration() {
+  if (G_ChatHotkeyReapplier)
+    return G_ChatHotkeyReapplier();
   return QStringLiteral("The main window is not ready to register a hotkey.");
 }
 
@@ -2083,6 +2419,14 @@ bool IsToggleHotkeyEnabled() {
       !ConfigurationValue("Application", "HotkeyToggle", "")
            .toString().trimmed().isEmpty();
   return ConfigurationValue("Application", "HotkeyToggleEnabled", HasShortcut)
+      .toBool();
+}
+
+bool IsChatHotkeyEnabled() {
+  const bool HasShortcut =
+      !ConfigurationValue("Application", "HotkeyChat", "")
+           .toString().trimmed().isEmpty();
+  return ConfigurationValue("Application", "HotkeyChatEnabled", HasShortcut)
       .toBool();
 }
 
@@ -2118,6 +2462,89 @@ void ApplyDialogTheme(QWidget *Dialog) {
     Layout->setContentsMargins(Current.left() + 6, Current.top() + 4,
                                Current.right() + 6, Current.bottom() + 12);
   }
+}
+
+// 单项操作将结果回报给发起操作的页面。没有全局
+// 任务或历史窗口；耗时操作在各自的通知中提供取消操作。
+void ShowOperationResult(QWidget *Parent, const AegisNT::OperationTaskSnapshot &Result) {
+  auto *Dialog = new QDialog(Parent ? Parent->window() : nullptr);
+  Dialog->setAttribute(Qt::WA_DeleteOnClose);
+  Dialog->setWindowTitle(Result.Title);
+  Dialog->resize(900, 610);
+  auto *Layout = new QVBoxLayout(Dialog);
+  auto *Output = new PlainTextEdit(Dialog);
+  Output->setReadOnly(true);
+  QStringList Lines;
+  Lines << TranslateText("%1: %2 completed, %3 failed").arg(TranslateText(Result.State)).arg(Result.Completed).arg(Result.Failed);
+  std::function<void(const QString &, const QJsonValue &)> AppendValue;
+  AppendValue = [&Lines, &AppendValue](const QString &Key, const QJsonValue &Value) {
+    if (Value.isObject()) {
+      const auto Object = Value.toObject();
+      for (auto It = Object.begin(); It != Object.end(); ++It)
+        AppendValue(Key.isEmpty() ? TranslateText(It.key()) : Key + "." + TranslateText(It.key()), It.value());
+    } else if (Value.isArray()) {
+      const auto Array = Value.toArray();
+      for (int I = 0; I < Array.size(); ++I)
+        AppendValue(Key + QString("[%1]").arg(I + 1), Array[I]);
+    } else {
+      Lines << Key + ": " + Value.toVariant().toString();
+    }
+  };
+  for (const auto &Item : Result.Results) {
+    Lines << "" << Item.Target << TranslateText(Item.State);
+    if (!Item.Detail.isEmpty()) Lines << TranslateText(Item.Detail);
+    if (!Item.FinalPath.isEmpty() && Item.FinalPath != Item.Target)
+      Lines << TranslateText("Output: %1").arg(Item.FinalPath);
+    if (Item.Win32Error || Item.NtStatus)
+      Lines << QString("Win32: %1 / NTSTATUS: 0x%2").arg(Item.Win32Error).arg(quint32(Item.NtStatus), 8, 16, QChar('0'));
+    AppendValue({}, Item.Data);
+  }
+  if (!Result.LogError.isEmpty()) Lines << TranslateText(Result.LogError);
+  Output->setPlainText(Lines.join('\n'));
+  InstallFluentScrollBar(Output, Qt::Vertical);
+  auto *Close = MakeButton("Close", true);
+  Layout->addWidget(Output, 1);
+  Layout->addWidget(Close, 0, Qt::AlignRight);
+  QObject::connect(Close, &QPushButton::clicked, Dialog, &QDialog::accept);
+  ApplyDialogTheme(Dialog);
+  Dialog->show();
+}
+
+void ObserveOperation(QWidget *Parent, std::shared_ptr<AegisNT::OperationTask> Task,
+                      bool OpenDetails = false) {
+  if (!Parent || !Task) return;
+  auto *Progress = InfoBar::info(Task->Snapshot().Title, "Working...", Qt::Horizontal,
+      false, -1, InfoBar::Position::TOP_RIGHT, Parent->window());
+  auto *Cancel = MakeButton("Cancel");
+  Progress->addWidget(Cancel);
+  QObject::connect(Cancel, &QPushButton::clicked, Progress, [Task, Cancel] {
+    Task->Cancel();
+    Cancel->setText("Cancelling...");
+    Cancel->setEnabled(false);
+  });
+  auto *Timer = new QTimer(Parent);
+  const QPointer<InfoBar> ProgressGuard(Progress);
+  QObject::connect(Parent, &QObject::destroyed, Progress, [Progress, Task] {
+    Task->Cancel();
+    Progress->close();
+  });
+  QObject::connect(Timer, &QTimer::timeout, Parent, [Parent, Task, Timer, ProgressGuard, OpenDetails] {
+    const auto Result = Task->Snapshot();
+    if (Result.State == "Running") return;
+    Timer->stop();
+    Timer->deleteLater();
+    if (ProgressGuard) ProgressGuard->close();
+    const auto Type = Result.State == "Cancelled" ? InfoBar::Type::WARNING :
+        Result.Failed ? InfoBar::Type::ERROR : InfoBar::Type::SUCCESS;
+    auto *Notice = InfoBar::newInfoBar(Type, Result.Title,
+        QString("%1: %2 completed, %3 failed").arg(TranslateText(Result.State)).arg(Result.Completed).arg(Result.Failed),
+        Qt::Horizontal, true, 8000, InfoBar::Position::TOP_RIGHT, Parent->window());
+    auto *Details = MakeButton("Details");
+    Notice->addWidget(Details);
+    QObject::connect(Details, &QPushButton::clicked, Parent, [Parent, Result] { ShowOperationResult(Parent, Result); });
+    if (OpenDetails) ShowOperationResult(Parent, Result);
+  });
+  Timer->start(200);
 }
 
 // 无边框对话框标题栏:支持按住拖动,右侧为 Fluent 图标关闭按钮。
@@ -2406,6 +2833,8 @@ public:
         QProcessEnvironment::systemEnvironment().value("USERNAME", "Unknown");
 
     auto *Hero = new LiquidGlassCard;
+    Hero->setObjectName("NlInformationHero");
+    Hero->setProperty("NlAvatarText", User.isEmpty() ? "U" : User.left(1).toUpper());
     Hero->setBorderRadius(10);
     Hero->setMinimumHeight(150);
     auto *HeroLayout = new QHBoxLayout(Hero);
@@ -2468,6 +2897,8 @@ public:
     OverviewLayout->setSpacing(30);
 
     auto *OverviewArtworkHost = new QWidget;
+    OverviewArtworkHost->setObjectName("NlOverviewArtwork");
+    OverviewArtworkHost->setProperty("NlIcon", QIcon(ApplicationIconFitPixmap(QSize(248, 248))));
     OverviewArtworkHost->setFixedSize(248, 248);
     auto *OverviewArtworkLayout = new QVBoxLayout(OverviewArtworkHost);
     OverviewArtworkLayout->setContentsMargins(0, 0, 0, 0);
@@ -2533,20 +2964,23 @@ public:
     const QString Manufacturer = QuerySystemManufacturer();
     const QString Model = QuerySystemModel();
     const QString Cpu = QueryCpuName();
+    CachedCpuName = Cpu;
     const QString Board = QueryBoardName();
     const QString Bios = QueryBiosName();
     const QString Graphics = QueryGraphicsAdapters();
     const QString MemoryInstalled = QueryMemoryInstalled();
-    const QString SystemDrive = QuerySystemDriveSummary();
     const SYSTEM_INFO SystemInfo = [] {
       SYSTEM_INFO Value{};
       GetNativeSystemInfo(&Value);
       return Value;
     }();
+    CachedProcessorCount = SystemInfo.dwNumberOfProcessors;
+    CachedCpuArchitecture = QSysInfo::currentCpuArchitecture();
+    WindowsDirectory = QueryWindowsVolumePath();
 
     AddSection("Performance dashboards",
-               "Live system load sampled every second. Collapse any card to "
-               "fold all four together.");
+               "Utilization, Windows volume capacity, and network rates sampled "
+               "every second. Collapse any card to fold all four together.");
     auto *DashboardSurface = new LiquidGlassCard;
     DashboardSurface->setBorderRadius(10);
     auto *DashboardSurfaceLayout = new QVBoxLayout(DashboardSurface);
@@ -2567,7 +3001,7 @@ public:
         "Physical memory pressure and commit usage.");
     DiskDashboard = new PerformanceDashboardCard(
         Fluent::IconType::FOLDER, "Disk",
-        "System drive occupancy and free capacity.");
+        "Windows volume capacity and free space.");
     NetworkDashboard = new PerformanceDashboardCard(
         Fluent::IconType::GLOBE, "Network",
         "Aggregate receive and transmit throughput.");
@@ -2605,6 +3039,9 @@ public:
     HardwareLayout->setContentsMargins(16, 16, 16, 16);
     HardwareLayout->setHorizontalSpacing(12);
     HardwareLayout->setVerticalSpacing(12);
+    SystemDriveItem = new InformationItem(
+        Fluent::IconType::FOLDER, "System Drive",
+        "Windows installation volume and current used capacity.", "Unknown");
     const QList<QWidget *> HardwareItems = {
         new InformationItem(Fluent::IconType::APPLICATION, "Computer",
                             "Current Windows device name.", Computer),
@@ -2631,9 +3068,7 @@ public:
         new InformationItem(Fluent::IconType::INFO, "BIOS",
                             "Firmware vendor and exported version.",
                             Bios.isEmpty() ? "Unknown" : Bios),
-        new InformationItem(Fluent::IconType::FOLDER, "System Drive",
-                            "Application drive and current used capacity.",
-                            SystemDrive)};
+        SystemDriveItem};
     for (int Index = 0; Index < HardwareItems.size(); ++Index)
       HardwareLayout->addWidget(HardwareItems[Index], Index / 2, Index % 2);
     HardwareLayout->setColumnStretch(0, 1);
@@ -2681,7 +3116,7 @@ public:
         new InformationItem(
             Fluent::IconType::HOME, "Application Path",
             "Runtime directory used by configuration and modules.",
-            QDir::toNativeSeparators(QCoreApplication::applicationDirPath()))};
+            QDir::toNativeSeparators(AegisRuntimeDirPath()))};
     for (int Index = 0; Index < SoftwareItems.size(); ++Index)
       SoftwareLayout->addWidget(SoftwareItems[Index], Index / 2, Index % 2);
     SoftwareLayout->setColumnStretch(0, 1);
@@ -2699,15 +3134,13 @@ public:
     Scroll->setWidget(Content);
     RootLayout->addWidget(Scroll);
 
-    const auto CurrentCpuTimes = QueryCpuTimes();
-    PreviousIdle = CurrentCpuTimes.Idle;
-    PreviousKernel = CurrentCpuTimes.Kernel;
-    PreviousUser = CurrentCpuTimes.User;
-    PreviousNetwork = QueryNetworkTrafficSnapshot();
-    PreviousSampleTime = QDateTime::currentMSecsSinceEpoch();
-
     UpdateHeroClock();
-    UpdatePerformance();
+    UpdateCpu();
+    UpdateMemory();
+    DiskDashboard->UpdateDashboard(-1, "Unknown", "Waiting for sample", "-", "-",
+                                   "Capacity used");
+    NetworkDashboard->UpdateRateDashboard(false, 0, 0, "Waiting for sample",
+                                          "-", "-", "-");
     RefreshTimer = new QTimer(this);
     RefreshTimer->setInterval(1000);
     QObject::connect(RefreshTimer, &QTimer::timeout, this, [this] {
@@ -2715,28 +3148,42 @@ public:
       if (isVisible())
         UpdatePerformance();
     });
+  }
+
+protected:
+  void showEvent(QShowEvent *Event) override {
+    QWidget::showEvent(Event);
+    CpuSampler = {};
+    NetworkSampler.Reset();
+    NetworkDashboard->UpdateRateDashboard(false, 0, 0, "Waiting for sample",
+                                          "-", "-", "-");
     RefreshTimer->start();
+    UpdateHeroClock();
+    UpdatePerformance();
+  }
+
+  void hideEvent(QHideEvent *Event) override {
+    RefreshTimer->stop();
+    CpuSampler = {};
+    NetworkSampler.Reset();
+    DiscardPendingSample = bool(PendingSample);
+    QWidget::hideEvent(Event);
   }
 
 private:
-  struct CpuTimes {
-    quint64 Idle = 0;
-    quint64 Kernel = 0;
-    quint64 User = 0;
+  struct StorageNetworkSample {
+    bool DiskReady = false;
+    quint64 DiskTotal = 0;
+    quint64 DiskFree = 0;
+    QString DiskRootPath;
+    NetworkTrafficSnapshot Network;
+    qint64 SampleTime = 0;
   };
 
-  static CpuTimes QueryCpuTimes() {
-    FILETIME IdleTime{}, KernelTime{}, UserTime{};
-    if (!GetSystemTimes(&IdleTime, &KernelTime, &UserTime))
-      return {};
-    const auto ToUInt64 = [](const FILETIME &Value) {
-      ULARGE_INTEGER Integer{};
-      Integer.LowPart = Value.dwLowDateTime;
-      Integer.HighPart = Value.dwHighDateTime;
-      return static_cast<quint64>(Integer.QuadPart);
-    };
-    return {ToUInt64(IdleTime), ToUInt64(KernelTime), ToUInt64(UserTime)};
-  }
+  struct PendingPerformanceSample {
+    StorageNetworkSample Value;
+    std::atomic_bool Ready{false};
+  };
 
   void UpdateHeroClock() {
     if (!HeroDateEdit || !HeroTimeEdit)
@@ -2747,111 +3194,161 @@ private:
   }
 
   void UpdatePerformance() {
+    if (!isVisible())
+      return;
     UpdateCpu();
     UpdateMemory();
-    UpdateDisk();
-    UpdateNetwork();
+    UpdateStorageAndNetwork();
   }
 
   void UpdateCpu() {
-    const CpuTimes Current = QueryCpuTimes();
-    const quint64 IdleDelta = Current.Idle - PreviousIdle;
-    const quint64 KernelDelta = Current.Kernel - PreviousKernel;
-    const quint64 UserDelta = Current.User - PreviousUser;
-    const quint64 TotalDelta = KernelDelta + UserDelta;
-    const int Usage =
-        TotalDelta == 0
-            ? 0
-            : static_cast<int>(std::clamp(
-                  qRound(((TotalDelta - IdleDelta) * 100.0) / TotalDelta), 0,
-                  100));
+    const int Usage = CpuSampler.Sample();
 
-    PreviousIdle = Current.Idle;
-    PreviousKernel = Current.Kernel;
-    PreviousUser = Current.User;
-
-    SYSTEM_INFO Info{};
-    GetNativeSystemInfo(&Info);
     CpuDashboard->UpdateDashboard(
-        Usage, QString::number(Usage) + "%",
-        QString("%1 logical processor(s)").arg(Info.dwNumberOfProcessors),
-        QString("Architecture: %1").arg(QSysInfo::currentCpuArchitecture()),
-        QueryCpuName().isEmpty() ? "CPU name unavailable" : QueryCpuName());
+        Usage, Usage < 0 ? "Unknown" : QString::number(Usage) + "%",
+        QString("%1 logical processor(s)").arg(CachedProcessorCount),
+        QString("Architecture: %1").arg(CachedCpuArchitecture),
+        CachedCpuName.isEmpty() ? "CPU name unavailable" : CachedCpuName,
+        "CPU utilization");
   }
 
   void UpdateMemory() {
     MEMORYSTATUSEX Memory{};
     Memory.dwLength = sizeof(Memory);
-    if (!GlobalMemoryStatusEx(&Memory))
+    if (!GlobalMemoryStatusEx(&Memory) || Memory.ullTotalPhys == 0 ||
+        Memory.ullAvailPhys > Memory.ullTotalPhys) {
+      MemoryDashboard->UpdateDashboard(-1, "Unknown", "Memory data unavailable",
+                                       "-", "-", "Physical memory used");
       return;
+    }
     const quint64 UsedPhysical = Memory.ullTotalPhys > Memory.ullAvailPhys
                                      ? Memory.ullTotalPhys - Memory.ullAvailPhys
                                      : 0;
-    const quint64 UsedCommit =
-        Memory.ullTotalPageFile > Memory.ullAvailPageFile
-            ? Memory.ullTotalPageFile - Memory.ullAvailPageFile
-            : 0;
+    PERFORMANCE_INFORMATION Performance{};
+    Performance.cb = sizeof(Performance);
+    QString CommitText = "Commit data unavailable";
+    if (GetPerformanceInfo(&Performance, sizeof(Performance)) &&
+        Performance.PageSize > 0 &&
+        Performance.CommitTotal <= Performance.CommitLimit &&
+        Performance.CommitLimit <= std::numeric_limits<quint64>::max() / Performance.PageSize) {
+      CommitText = QString("Committed: %1 / %2")
+          .arg(FormatBytes(static_cast<quint64>(Performance.CommitTotal) * Performance.PageSize),
+               FormatBytes(static_cast<quint64>(Performance.CommitLimit) * Performance.PageSize));
+    }
+    const int Usage = qRound(100.0 * UsedPhysical / Memory.ullTotalPhys);
     MemoryDashboard->UpdateDashboard(
-        static_cast<int>(Memory.dwMemoryLoad),
-        QString::number(Memory.dwMemoryLoad) + "%",
+        Usage, QString::number(Usage) + "%",
         QString("Physical: %1 / %2")
             .arg(FormatBytes(UsedPhysical), FormatBytes(Memory.ullTotalPhys)),
         QString("Available: %1").arg(FormatBytes(Memory.ullAvailPhys)),
-        QString("Committed: %1 / %2")
-            .arg(FormatBytes(UsedCommit),
-                 FormatBytes(Memory.ullTotalPageFile)));
+        CommitText, "Physical memory used");
   }
 
-  void UpdateDisk() {
-    const QStorageInfo Storage(QCoreApplication::applicationDirPath());
-    if (!Storage.isValid() || !Storage.isReady())
+  void UpdateStorageAndNetwork() {
+    if (PendingSample) {
+      if (!PendingSample->Ready.load(std::memory_order_acquire))
+        return;
+      const StorageNetworkSample Sample = std::move(PendingSample->Value);
+      PendingSample.reset();
+      if (!DiscardPendingSample) {
+        UpdateDisk(Sample);
+        UpdateNetwork(Sample.Network, Sample.SampleTime);
+      }
+      DiscardPendingSample = false;
+    }
+
+    // 缓慢的卷或网卡查询既不能阻塞事件循环，也不能再启动
+    // 另一个采样器。后台任务只持有值副本；销毁本页面或应用程序
+    // 时绝不会遗留任何指向 QWidget 的回调。
+    const QString Directory = WindowsDirectory;
+    auto State = std::make_shared<PendingPerformanceSample>();
+    PendingSample = State;
+    try {
+      AegisNT::StartBackgroundWork([Directory, State] {
+        StorageNetworkSample Sample;
+        try {
+          if (!Directory.isEmpty()) {
+            const QStorageInfo Storage(Directory);
+            if (Storage.isValid() && Storage.isReady() &&
+                Storage.bytesTotal() > 0 && Storage.bytesFree() >= 0 &&
+                Storage.bytesFree() <= Storage.bytesTotal()) {
+              Sample.DiskReady = true;
+              Sample.DiskTotal = static_cast<quint64>(Storage.bytesTotal());
+              Sample.DiskFree = static_cast<quint64>(Storage.bytesFree());
+              Sample.DiskRootPath = Storage.rootPath();
+            }
+          }
+        } catch (...) {
+          // 卷查询失败独立发布未知状态，不阻止本轮网卡采样。
+        }
+        try {
+          Sample.Network = QueryNetworkTrafficSnapshot();
+        } catch (...) {
+          // 即使查询/分配失败也要发布完成标志，让下一次定时器重试。
+        }
+        Sample.SampleTime = static_cast<qint64>(GetTickCount64());
+        State->Value = std::move(Sample);
+        State->Ready.store(true, std::memory_order_release);
+      });
+    } catch (...) {
+      PendingSample.reset();
+      StorageNetworkSample Sample;
+      Sample.SampleTime = static_cast<qint64>(GetTickCount64());
+      UpdateDisk(Sample);
+      UpdateNetwork(Sample.Network, Sample.SampleTime);
+    }
+  }
+
+  void UpdateDisk(const StorageNetworkSample &Sample) {
+    if (!Sample.DiskReady || Sample.DiskTotal == 0 ||
+        Sample.DiskFree > Sample.DiskTotal) {
+      DiskDashboard->UpdateDashboard(-1, "Unknown", "Volume data unavailable",
+                                     "-", "-", "Capacity used", Sample.SampleTime);
+      SystemDriveItem->SetValue("Unknown");
       return;
-    const quint64 Total = static_cast<quint64>(Storage.bytesTotal());
-    const quint64 Free = static_cast<quint64>(Storage.bytesAvailable());
-    const quint64 Used = Total > Free ? Total - Free : 0;
-    const int Usage = Total == 0 ? 0
-                                 : static_cast<int>(std::clamp(
-                                       qRound((Used * 100.0) / Total), 0, 100));
+    }
+    const quint64 Total = Sample.DiskTotal;
+    const quint64 Free = Sample.DiskFree;
+    const quint64 Used = Total - Free;
+    const int Usage = qRound((Used * 100.0) / Total);
     DiskDashboard->UpdateDashboard(
         Usage, QString::number(Usage) + "%",
-        QString("Drive: %1").arg(QDir::toNativeSeparators(Storage.rootPath())),
+        QString("Drive: %1").arg(QDir::toNativeSeparators(Sample.DiskRootPath)),
         QString("Used: %1 / %2").arg(FormatBytes(Used), FormatBytes(Total)),
-        QString("Free: %1").arg(FormatBytes(Free)));
+        QString("Free: %1").arg(FormatBytes(Free)), "Capacity used", Sample.SampleTime);
+    SystemDriveItem->SetValue(
+        QString("%1  |  %2 used")
+            .arg(QDir::toNativeSeparators(Sample.DiskRootPath),
+                 FormatBytes(Used)));
   }
 
-  void UpdateNetwork() {
-    const NetworkTrafficSnapshot Current = QueryNetworkTrafficSnapshot();
-    const qint64 CurrentSampleTime = QDateTime::currentMSecsSinceEpoch();
-    const qint64 ElapsedMs =
-        std::max<qint64>(1, CurrentSampleTime - PreviousSampleTime);
-    const quint64 DownloadRate =
-        Current.InBytes >= PreviousNetwork.InBytes
-            ? static_cast<quint64>((Current.InBytes - PreviousNetwork.InBytes) *
-                                   1000ull / static_cast<quint64>(ElapsedMs))
-            : 0;
-    const quint64 UploadRate =
-        Current.OutBytes >= PreviousNetwork.OutBytes
-            ? static_cast<quint64>(
-                  (Current.OutBytes - PreviousNetwork.OutBytes) * 1000ull /
-                  static_cast<quint64>(ElapsedMs))
-            : 0;
-    const quint64 PeakRate = std::max<quint64>(DownloadRate, UploadRate);
-    const int Usage =
-        PeakRate == 0
-            ? 0
-            : std::min(100,
-                       static_cast<int>(qRound(std::log2(PeakRate + 1) * 8.0)));
+  void UpdateNetwork(const NetworkTrafficSnapshot &Current,
+                     qint64 CurrentSampleTime) {
+    const auto Rates = NetworkSampler.Sample(Current, CurrentSampleTime);
+    if (!Current.Available) {
+      NetworkDashboard->UpdateRateDashboard(false, 0, 0, "Unknown",
+                                            "Network counters unavailable", "-", "-",
+                                            CurrentSampleTime);
+      return;
+    }
 
-    PreviousNetwork = Current;
-    PreviousSampleTime = CurrentSampleTime;
-
-    NetworkDashboard->UpdateDashboard(
-        Usage,
-        QString("D %1 | U %2")
-            .arg(FormatRate(DownloadRate), FormatRate(UploadRate)),
-        QString("Received: %1").arg(FormatBytes(Current.InBytes)),
-        QString("Sent: %1").arg(FormatBytes(Current.OutBytes)),
-        QString("Sample interval: %1 ms").arg(ElapsedMs));
+    QString Scope = Current.Interfaces.isEmpty()
+                        ? "No connected adapters"
+                        : Current.PhysicalOnly ? "Physical adapters" : "Active virtual adapters";
+    if (Rates.Available) {
+      Scope = Current.Interfaces.isEmpty()
+          ? QString("No connected adapters | Sample interval: %1 ms").arg(Rates.IntervalMs)
+          : (Current.PhysicalOnly
+                 ? QString("Physical adapters | Sample interval: %1 ms")
+                 : QString("Active virtual adapters | Sample interval: %1 ms")).arg(Rates.IntervalMs);
+    }
+    NetworkDashboard->UpdateRateDashboard(
+        Rates.Available, Rates.ReceiveRate, Rates.SendRate,
+        Rates.Available ? QString("D %1 | U %2").arg(FormatRate(Rates.ReceiveRate), FormatRate(Rates.SendRate))
+                        : QString("Waiting for sample"),
+        QString("Adapter bytes received: %1").arg(FormatBytes(Current.InBytes)),
+        QString("Adapter bytes sent: %1").arg(FormatBytes(Current.OutBytes)),
+        Scope, CurrentSampleTime, Rates.IntervalMs);
   }
 
   QTimer *RefreshTimer = nullptr;
@@ -2861,11 +3358,15 @@ private:
   PerformanceDashboardCard *NetworkDashboard = nullptr;
   ZhDatePicker *HeroDateEdit = nullptr;
   TimePicker *HeroTimeEdit = nullptr;
-  quint64 PreviousIdle = 0;
-  quint64 PreviousKernel = 0;
-  quint64 PreviousUser = 0;
-  NetworkTrafficSnapshot PreviousNetwork;
-  qint64 PreviousSampleTime = 0;
+  AegisNT::CpuUsageSampler CpuSampler;
+  NetworkTrafficRateSampler NetworkSampler;
+  QString CachedCpuName;
+  QString CachedCpuArchitecture;
+  DWORD CachedProcessorCount = 0;
+  QString WindowsDirectory;
+  InformationItem *SystemDriveItem = nullptr;
+  std::shared_ptr<PendingPerformanceSample> PendingSample;
+  bool DiscardPendingSample = false;
 };
 
 QWidget *CreateInformationPage() { return new InformationOverviewPage; }
@@ -2928,9 +3429,11 @@ QWidget *CreateWindowPage() { return new WindowManagerPage; }
 
 #include "Source/UI/Pages/SettingsPage.cpp"
 
+#include "Source/UI/Pages/VisualPage.cpp"
+
 #include "Source/UI/Pages/HotKeysPage.cpp"
 
-QWidget *CreatePageBody(int Index) {
+QWidget *CreatePageBody(int Index, AegisNT::DynamicIsland &Island) {
   // 页面工厂：按侧边栏索引创建对应页面实例。
   // 页面定义（标题/副标题/图标）见 Source/UI/Pages/PageRegistry.cpp，
   // 实际的页面类声明集中在 Source/UI/Pages/PageFactory.h。
@@ -2985,8 +3488,12 @@ QWidget *CreatePageBody(int Index) {
     return CreateAccountPage();
   case 24:
     return CreateHotKeysPage();
+  case 25:
+    return AegisNT::CreateKernelDiagnosticsPage();
+  case AegisNT::KVisualPageIndex:
+    return CreateVisualPage(Island);
   default:
-    return new QWidget;
+    return nullptr;
   }
 }
 
@@ -3002,6 +3509,15 @@ static bool PageRequiresAccountSession(int Index) {
 
 // 会话未通过验证（登录对话框 Skip、登出后关闭登录框）时，账号页与聊天页不可用。
 static bool AccountPagesUnavailable() { return !Account.IsLoggedIn; }
+
+static bool CanNavigateToPage(int Index) {
+  const auto &Pages = AegisNT::PageDefinitions();
+  if (Index < 0 || Index >= static_cast<int>(Pages.size()))
+    return false;
+  if (Index == AegisNT::KVisualPageIndex && !AegisNT::HasPremiumAccess())
+    return false;
+  return !AccountPagesUnavailable() || QLatin1String(Pages[Index].Title) != QLatin1String("Chat");
+}
 
 // 全局热键的 WM_HOTKEY 接收器。RegisterHotKey 将消息投递到 GUI 线程，
 // 由 Qt 原生事件过滤器截获，不依赖主窗口 HWND 的生命周期。
@@ -3080,7 +3596,7 @@ static UINT QtKeyToVirtualKey(int QtKey) {
   case Qt::Key_Equal:      return VK_OEM_PLUS;  // =
   case Qt::Key_BracketLeft:  return VK_OEM_4;   // [
   case Qt::Key_BracketRight: return VK_OEM_6;   // ]
-  case Qt::Key_Backslash:  return VK_OEM_5;     // backslash
+  case Qt::Key_Backslash:  return VK_OEM_5;     // 反斜杠
   case Qt::Key_Semicolon:  return VK_OEM_1;     // ;
   case Qt::Key_Apostrophe: return VK_OEM_7;     // '
   case Qt::Key_Comma:      return VK_OEM_COMMA; // ,
@@ -3101,9 +3617,125 @@ static UINT QtKeyToVirtualKey(int QtKey) {
   return 0; // 不支持
 }
 
-class AegisNTWindow final : public QWidget {
+class WindowHotkeys {
+protected:
+  // ---- 全局热键（RegisterHotKey + WM_HOTKEY 原生事件过滤） ----
+  struct HotkeyBinding {
+    bool Registered = false;
+    UINT VirtualKey = 0;
+    UINT Modifiers = 0;
+  };
+
+  QString ApplyToggleHotkey() { return ApplyWindowHotkey(false); }
+  QString ApplyChatHotkey() { return ApplyWindowHotkey(true); }
+
+  // 两种窗口共用解析/注册逻辑，各自保存注册状态和启用配置。
+  QString ApplyWindowHotkey(bool ForChat) {
+    auto &Binding = ForChat ? ChatHotkey : ToggleHotkey;
+    const int Id = ForChat ? KChatHotkeyId : KToggleHotkeyId;
+    if (!(ForChat ? IsChatHotkeyEnabled() : IsToggleHotkeyEnabled())) {
+      UnregisterWindowHotkey(ForChat);
+      return {};
+    }
+
+    const QString Sequence = ConfigurationValue("Application", ForChat ? "HotkeyChat" : "HotkeyToggle", "")
+                                 .toString()
+                                 .trimmed();
+    if (Sequence.isEmpty()) {
+      UnregisterWindowHotkey(ForChat);
+      return {};
+    }
+
+    const QKeySequence Key(Sequence, QKeySequence::PortableText);
+    if (Key.isEmpty() || Key.count() != 1)
+      return QStringLiteral("Global hotkey must contain exactly one key combination.");
+
+    // Qt 功能键包含 0x01000000，不能用 0x00FFFFFF 截取键码。
+    const QKeyCombination Combination = Key[0];
+    const UINT Vk = QtKeyToVirtualKey(static_cast<int>(Combination.key()));
+    if (Vk == 0)
+      return QString("Hotkey %1 cannot be used as a global shortcut.")
+          .arg(Sequence);
+
+    const Qt::KeyboardModifiers KeyModifiers = Combination.keyboardModifiers();
+    UINT Modifiers = 0;
+    if (KeyModifiers.testFlag(Qt::ControlModifier))
+      Modifiers |= MOD_CONTROL;
+    if (KeyModifiers.testFlag(Qt::AltModifier))
+      Modifiers |= MOD_ALT;
+    if (KeyModifiers.testFlag(Qt::ShiftModifier))
+      Modifiers |= MOD_SHIFT;
+    if (KeyModifiers.testFlag(Qt::MetaModifier))
+      Modifiers |= MOD_WIN;
+    if (Modifiers == 0) {
+      // 无修饰键的单键做全局热键会抢占正常输入，拒绝并告知。
+      return QStringLiteral("Global hotkey needs at least one modifier "
+                            "(Ctrl / Alt / Shift / Win).");
+    }
+
+    const auto &Other = ForChat ? ToggleHotkey : ChatHotkey;
+    if (Other.Registered && Other.VirtualKey == Vk && Other.Modifiers == Modifiers)
+      return QStringLiteral("The Chat and main window hotkeys must be different.");
+
+    if (Binding.Registered && Binding.VirtualKey == Vk && Binding.Modifiers == Modifiers)
+      return {};
+
+    // Invalid input must not disable the last working wake shortcut. Only
+    // release it after validation, and restore it if Windows rejects the new
+    // combination (for example because another application owns it).
+    const HotkeyBinding Previous = Binding;
+    UnregisterWindowHotkey(ForChat);
+
+    // 绑定 GUI 线程，窗口隐藏或原生句柄重建后仍能收到 WM_HOTKEY。
+    if (::RegisterHotKey(nullptr, Id, Modifiers | MOD_NOREPEAT, Vk)) {
+      Binding = {true, Vk, Modifiers};
+      qInfo(ForChat ? "AegisNT: chat hotkey registered: %s" : "AegisNT: toggle hotkey registered: %s",
+            Sequence.toUtf8().constData());
+      return {};
+    }
+
+    const DWORD Error = ::GetLastError();
+    if (Previous.Registered) {
+      if (::RegisterHotKey(nullptr, Id, Previous.Modifiers | MOD_NOREPEAT,
+                           Previous.VirtualKey)) {
+        Binding = Previous;
+      } else {
+        AppendConsoleOutput(QString("[!] Hotkey: could not restore the previous %1 shortcut (Windows error %2).\n")
+                                .arg(ForChat ? "Chat" : "main window")
+                                .arg(::GetLastError()));
+      }
+    }
+    if (Error == ERROR_HOTKEY_ALREADY_REGISTERED)
+      return QString(ForChat ? "Chat hotkey %1 is already in use by another program."
+                             : "Toggle hotkey %1 is already in use by another program.")
+          .arg(Sequence);
+    return QString(ForChat ? "Failed to register Chat hotkey %1 (Windows error %2)."
+                           : "Failed to register toggle hotkey %1 (Windows error %2).")
+        .arg(Sequence).arg(Error);
+  }
+
+  void UnregisterToggleHotkey() { UnregisterWindowHotkey(false); }
+  void UnregisterChatHotkey() { UnregisterWindowHotkey(true); }
+
+  void UnregisterWindowHotkey(bool ForChat) {
+    auto &Binding = ForChat ? ChatHotkey : ToggleHotkey;
+    if (!Binding.Registered)
+      return;
+    ::UnregisterHotKey(nullptr, ForChat ? KChatHotkeyId : KToggleHotkeyId);
+    Binding = {};
+  }
+
+  static constexpr int KToggleHotkeyId = 0xA17E;
+  static constexpr int KChatHotkeyId = 0xA17F;
+
+  HotkeyBinding ToggleHotkey;
+  HotkeyBinding ChatHotkey;
+};
+
+class AegisNTWindow final : public QWidget, private WindowHotkeys {
 public:
-  AegisNTWindow() {
+  explicit AegisNTWindow(bool LauncherManagesLogin = false)
+      : LauncherManagesLogin(LauncherManagesLogin) {
     // 在创建 HWND 前启用 alpha；透明像素必须交由桌面合成器处理。
     setAttribute(Qt::WA_TranslucentBackground);
     setAttribute(Qt::WA_DontCreateNativeAncestors);
@@ -3138,12 +3770,32 @@ public:
     ApplyStyleSheet();
     ApplyConfiguredAppearance(this);
     SetupTrayIcon();
-    // 全局热键：注册 WM_HOTKEY 接收器，并按配置注册切换显隐的热键。
+    connect(&Island, &AegisNT::DynamicIsland::EnabledChanged, this, [](bool Enabled) {
+      if (AegisNT::HasPremiumAccess() &&
+          ConfigurationValue("Visual", "DynamicIsland", false).toBool() != Enabled)
+        SetConfigurationValue("Visual", "DynamicIsland", Enabled);
+    });
+    connect(&Island, &AegisNT::DynamicIsland::RenderFailed, this, [this] {
+      ShowWarningNotice(this, TranslateText("Dynamic Island"),
+                        TranslateText("Could not render the desktop overlay with DirectX 11."));
+    });
+    Island.SetOptions(AegisNT::IslandOptions::FromJson(
+        ConfigurationSection("Visual").value("IslandAppearance").toObject()));
+    Island.SetEnabled(ConfigurationValue("Visual", "DynamicIsland", false).toBool());
+    // 两个独立全局热键：主窗口切换显隐，Chat 打开/还原现有窗口。
     G_HotkeyFilter.SetHandler([this](int HotkeyId) {
-      if (HotkeyId != KToggleHotkeyId || !ToggleHotkeyRegistered)
-        return false;
-      ToggleWindowVisibility();
-      return true;
+      if (HotkeyId == KToggleHotkeyId && ToggleHotkey.Registered) {
+        ToggleWindowVisibility();
+        return true;
+      }
+      if (HotkeyId == KChatHotkeyId && ChatHotkey.Registered) {
+        if (AccountPagesUnavailable())
+          ShowTrayMessage(TranslateText("Sign in to open Chat."));
+        else
+          OpenChatWindow(this);
+        return true;
+      }
+      return false;
     });
     qApp->installNativeEventFilter(&G_HotkeyFilter);
     const QString HotkeyError = ApplyToggleHotkey();
@@ -3152,14 +3804,19 @@ public:
       ShowTrayMessage(HotkeyError);
     }
     G_HotkeyReapplier = [this] { return ApplyToggleHotkey(); };
+    const QString ChatHotkeyError = ApplyChatHotkey();
+    if (!ChatHotkeyError.isEmpty()) {
+      AppendConsoleOutput("[!] Hotkey: " + ChatHotkeyError + "\n");
+      ShowTrayMessage(ChatHotkeyError);
+    }
+    G_ChatHotkeyReapplier = [this] { return ApplyChatHotkey(); };
     // 控制台前端：设置页通过该钩子显隐控制台窗口。
     AegisNT::Tui::G_ConsoleVisibilityApplier = [] {
       AegisNT::Tui::ApplyConsoleVisibilityFromConfig();
     };
     // 集成 TUI 跑在独立子进程里。关闭它只会结束子进程，主 GUI 继续运行。
     AegisNT::Tui::ApplyConsoleVisibilityFromConfig();
-    // 登录对话框 Skip 后的受限模式：账号页/聊天页导航项置灰；
-    // 后续真实登录成功会清掉标记并重新启用（监听器由会话变化驱动）。
+    // 访客可通过账号入口登录；聊天和账号数据仍依赖已验证会话。
     ApplyAccountPageAvailability();
     const QPointer<AegisNTWindow> WindowGuard(this);
     AegisNT::ApplicationContext().AccountSessionListeners.push_back(
@@ -3172,16 +3829,18 @@ public:
     QTimer::singleShot(0, this, [this] {
       SelectPage(0, false);
       PageStack->setAnimationEnabled(true);
-      if (!ModulesScanned &&
-          (ConfigurationValue("Drivers", "AutoLoad", true).toBool() ||
-           ConfigurationValue("Modules", "AutoLoad", true).toBool()))
-        ScanRuntimeModules();
+      RequestRuntimeStartup(this);
     });
   }
 
+  std::function<void()> UseImGui;
+
   ~AegisNTWindow() override {
+    G_TrayNotifier = nullptr;
     UnregisterToggleHotkey();
+    UnregisterChatHotkey();
     G_HotkeyReapplier = nullptr;
+    G_ChatHotkeyReapplier = nullptr;
     AegisNT::Tui::G_ConsoleVisibilityApplier = nullptr;
     qApp->removeNativeEventFilter(&G_HotkeyFilter);
     G_HotkeyFilter.SetHandler(nullptr);
@@ -3189,6 +3848,15 @@ public:
       TrayIcon->hide();
       TrayIcon->deleteLater();
       TrayIcon = nullptr;
+    }
+  }
+
+  void PrepareForRuntimeShutdown() {
+    // 在所属页面仍存活时停止常驻事件流。
+    // 运行时会先汇合这些停止/查询工作线程，再释放驱动。
+    for (QWidget *Page : findChildren<QWidget *>()) {
+      if (auto *Monitor = dynamic_cast<MonitorManagerPage *>(Page))
+        Monitor->StopBackgroundServicesForExit();
     }
   }
 
@@ -3214,23 +3882,24 @@ public:
       RestoreFromTray();
   }
 
-  // 未经账号验证时置灰账号页/聊天页的导航项：
-  // NavigationPanel 按 routeKey 索引，页面索引即路由键。
-  // 若当前正停在受限页面(例如账号页里登出后跳过登录)，退回首页。
+  // 登出时离开受限页面，保留账号登录入口。
   void ApplyAccountPageAvailability() {
     if (!NavigationPanelWidget)
       return;
-    const bool Enabled = !AccountPagesUnavailable();
     const auto &Pages = AegisNT::PageDefinitions();
     for (int Index = 0; Index < static_cast<int>(Pages.size()); ++Index) {
-      if (!PageRequiresAccountSession(Index))
+      if (!PageRequiresAccountSession(Index) && Index != AegisNT::KVisualPageIndex)
         continue;
       NavigationWidget *Item =
           NavigationPanelWidget->widget(QString::number(Index));
-      if (Item)
-        Item->setEnabled(Enabled);
+      if (Item) {
+        Item->setEnabled(CanNavigateToPage(Index));
+        if (Index == AegisNT::KVisualPageIndex)
+          Item->setToolTip(AegisNT::HasPremiumAccess() ? QString() :
+                          TranslateText("Visual features require Premium edition."));
+      }
     }
-    if (!Enabled && PageRequiresAccountSession(PageStack->currentIndex()))
+    if (!CanNavigateToPage(PageStack->currentIndex()))
       SelectPage(0, false, true);
   }
 
@@ -3538,7 +4207,7 @@ private:
         "kernel-overview", CreateFluentIcon(Fluent::IconType::SEARCH),
         "Overview", nullptr, false, NavigationPanel::ItemPosition::SCROLL,
         "Overview", "kernel");
-    for (int Index : {16, 21, 24})
+    for (int Index : {16, 21, 24, 25})
       AddPageItem(Index, "kernel-overview");
 
     NavigationPanelWidget->addItem(
@@ -3562,7 +4231,7 @@ private:
     for (int Index : {10, 11, 12})
       AddPageItem(Index, "module");
 
-    for (int Index : {13, 14, 23, 15})
+    for (int Index : {13, 14, 23, AegisNT::KVisualPageIndex, 15})
       AddPageItem(Index);
     Layout->addWidget(NavigationPanelWidget, 1);
     NavigationPanelWidget->expand(false);
@@ -3607,20 +4276,40 @@ private:
     if (Index < 0 ||
         Index >= static_cast<int>(AegisNT::PageDefinitions().size()))
       return;
-    // 未通过账号验证时(登录对话框 Skip 进入，或登出后关闭登录框)，
-    // 账号页与聊天页依赖已验证会话，禁止进入；导航项同时置灰，
-    // 这里的判断也拦住程序化跳转。Force 仅供内部跳转(离开受限页面)使用。
+    if (Index == AegisNT::KVisualPageIndex && !AegisNT::HasPremiumAccess()) {
+      ShowWarningNotice(this, "Premium edition",
+                        "Visual features require Premium edition.");
+      NavigationPanelWidget->setCurrentItem(QString::number(PageStack->currentIndex()));
+      return;
+    }
     if (!Force && PageRequiresAccountSession(Index) &&
         AccountPagesUnavailable()) {
-      AppendConsoleOutput("[!] Account: sign in is required for this page.\n");
-      ShowWarningNotice(
-          this, "Account",
-          "Sign in is required to use the Account and Chat pages.");
+      if (QLatin1String(AegisNT::PageDefinitions()[Index].Title) == QLatin1String("Account")) {
+        if (LauncherManagesLogin)
+          OpenAccountPortal(this);
+        else
+          RunLoginDialog(this, {});
+      } else {
+        ShowWarningNotice(this, "Account", "Sign in to open Chat.");
+      }
+      if (AccountPagesUnavailable()) {
+        NavigationPanelWidget->setCurrentItem(QString::number(PageStack->currentIndex()));
+        return;
+      }
+    }
+    if (QString::fromLatin1(AegisNT::PageDefinitions()[Index].Title) == QLatin1String("Chat")) {
+      // Chat 独立窗口复用同一会话，不把窗口放入主页面栈。
+      OpenChatWindow(this);
       NavigationPanelWidget->setCurrentItem(QString::number(PageStack->currentIndex()));
       return;
     }
     const bool WasLoaded = PageLoaded[Index];
-    EnsurePageLoaded(Index);
+    if (!EnsurePageLoaded(Index)) {
+      NavigationPanelWidget->setCurrentItem(QString::number(PageStack->currentIndex()));
+      ShowErrorNotice(this, TranslateText(AegisNT::PageDefinitions()[Index].Title),
+                      TranslateText("Could not open this page."));
+      return;
+    }
     NavigationPanelWidget->setCurrentItem(QString::number(Index));
     TitleLabelWidget->setProperty("LanguageOriginal_text",
                                   AegisNT::PageDefinitions()[Index].Title);
@@ -3634,13 +4323,23 @@ private:
     // 页面切换只更新内容，不重新设置窗口级 DWM 材质。
   }
 
-  void EnsurePageLoaded(int Index) {
+  bool EnsurePageLoaded(int Index) {
     // 页面懒加载：首次访问时经 CreatePageBody 创建实例并挂入容器。
+    if (Index == AegisNT::KVisualPageIndex && !AegisNT::HasPremiumAccess())
+      return false;
     if (PageLoaded[Index])
-      return;
-    QWidget *Body = CreatePageBody(Index);
+      return true;
+    QWidget *Body = CreatePageBody(Index, Island);
+    if (!Body)
+      return false;
     PageContainers[Index]->layout()->addWidget(Body);
+    if (auto *Selector = Body->findChild<ComboBox *>("InterfaceRenderer")) {
+      connect(Selector, &ComboBox::currentIndexChanged, this, [this](int Choice) {
+        if (Choice == 1 && UseImGui) QTimer::singleShot(0, this, UseImGui);
+      });
+    }
     PageLoaded[Index] = true;
+    return true;
   }
 
   void SetupTrayIcon() {
@@ -3692,77 +4391,11 @@ private:
       TrayIcon->showMessage("AegisNT", Message, TrayIcon->icon(), 2000);
   }
 
-  // ---- 全局热键（RegisterHotKey + WM_HOTKEY 原生事件过滤） ----
-  // 通过 RegisterHotKey 注册一个系统级热键，触发时切换窗口显隐。
-  // 配置项 Application/HotkeyToggle（空字符串表示不注册），
-  // Application/HotkeyToggleEnabled 为总开关。
-  QString ApplyToggleHotkey() {
-    UnregisterToggleHotkey();
-
-    if (!IsToggleHotkeyEnabled())
-      return {};
-
-    const QString Sequence = ConfigurationValue("Application", "HotkeyToggle", "")
-                                 .toString()
-                                 .trimmed();
-    if (Sequence.isEmpty())
-      return {};
-
-    const QKeySequence Key(Sequence, QKeySequence::PortableText);
-    if (Key.isEmpty() || Key.count() != 1)
-      return QStringLiteral("Global hotkey must contain exactly one key combination.");
-
-    // Qt 功能键包含 0x01000000，不能用 0x00FFFFFF 截取键码。
-    const QKeyCombination Combination = Key[0];
-    const UINT Vk = QtKeyToVirtualKey(static_cast<int>(Combination.key()));
-    if (Vk == 0)
-      return QString("Hotkey %1 cannot be used as a global shortcut.")
-          .arg(Sequence);
-
-    const Qt::KeyboardModifiers KeyModifiers = Combination.keyboardModifiers();
-    UINT Modifiers = 0;
-    if (KeyModifiers.testFlag(Qt::ControlModifier))
-      Modifiers |= MOD_CONTROL;
-    if (KeyModifiers.testFlag(Qt::AltModifier))
-      Modifiers |= MOD_ALT;
-    if (KeyModifiers.testFlag(Qt::ShiftModifier))
-      Modifiers |= MOD_SHIFT;
-    if (KeyModifiers.testFlag(Qt::MetaModifier))
-      Modifiers |= MOD_WIN;
-    if (Modifiers == 0) {
-      // 无修饰键的单键做全局热键会抢占正常输入，拒绝并告知。
-      return QStringLiteral("Global hotkey needs at least one modifier "
-                            "(Ctrl / Alt / Shift / Win).");
-    }
-
-    // 绑定 GUI 线程，窗口隐藏或原生句柄重建后仍能收到 WM_HOTKEY。
-    if (::RegisterHotKey(nullptr, KToggleHotkeyId, Modifiers | MOD_NOREPEAT, Vk)) {
-      ToggleHotkeyRegistered = true;
-      qInfo("AegisNT: toggle hotkey registered: %s",
-            Sequence.toUtf8().constData());
-      return {};
-    }
-
-    const DWORD Error = ::GetLastError();
-    if (Error == ERROR_HOTKEY_ALREADY_REGISTERED)
-      return QString("Toggle hotkey %1 is already in use by another program.")
-          .arg(Sequence);
-    return QString("Failed to register toggle hotkey %1 (Windows error %2).")
-        .arg(Sequence).arg(Error);
-  }
-
-  void UnregisterToggleHotkey() {
-    if (!ToggleHotkeyRegistered)
-      return;
-    ::UnregisterHotKey(nullptr, KToggleHotkeyId);
-    ToggleHotkeyRegistered = false;
-  }
-
-  static constexpr int KToggleHotkeyId = 0xA17E;
-
+  const bool LauncherManagesLogin;
   void ApplyStyleSheet() { setStyleSheet(ApplicationStyleSheet()); }
 
   NavigationPanel *NavigationPanelWidget = nullptr;
+  AegisNT::DynamicIsland Island;
   QWK::WidgetWindowAgent *WindowAgent = nullptr;
   FluentTitleBarButton *MaximizeButton = nullptr;
   FluentLabelBase *TitleLabelWidget = nullptr;
@@ -3791,10 +4424,393 @@ private:
   int CachedBackdropMaterial = -1;
   QSystemTrayIcon *TrayIcon = nullptr;
   bool AllowWindowClose = false;
-  bool ToggleHotkeyRegistered = false;
 };
 
-} // namespace
+// The selected renderer owns the only workspace. Switch on the next event-loop
+// turn so a control never destroys its own window inside its input handler.
+class WorkspaceWindows final : public QObject, private WindowHotkeys {
+public:
+  explicit WorkspaceWindows(bool ManagedLogin, bool PreferQtAtStartup = false)
+      : Managed(ManagedLogin), PendingQtStartup(PreferQtAtStartup) {
+    const QPointer<WorkspaceWindows> Guard(this);
+    AegisNT::ApplicationContext().AccountSessionListeners.push_back([Guard] {
+      if (!Guard) return false;
+      Guard->ApplyPremiumAccess();
+      return true;
+    });
+  }
+  ~WorkspaceWindows() override { ReleaseImGuiHotkeys(); }
+
+  bool ShowImGui(bool Login = false, bool RememberSelection = true) {
+    if (Native) return true;
+    AegisNT::WorkspaceActions Actions;
+    Actions.CreatePage = [this](int Index, AegisNT::DynamicIsland &Island) {
+      auto *Page = CreatePageBody(Index, Island);
+      if (Page) {
+        if (auto *Opacity = Page->findChild<QSlider *>("SettingsOpacity"))
+          connect(Opacity, &QSlider::valueChanged, this, [this](int Value) {
+            if (Native) Native->setOpacity(Value / 100.0);
+          });
+        if (auto *Selector = Page->findChild<ComboBox *>("InterfaceRenderer")) {
+          const QSignalBlocker Block(Selector);
+          Selector->setCurrentIndex(1);
+          connect(Selector, &ComboBox::currentIndexChanged, this, [this](int Choice) {
+            if (Choice == 0) QTimer::singleShot(0, this, [this] { ShowQt(); });
+          });
+        }
+      }
+      return Page;
+    };
+    Actions.Version = KApplicationVersion;
+    Actions.Connections = [] {
+      QJsonArray Rows;
+      for (const auto &R : CollectConnectionRows())
+        Rows.append(QJsonObject{{"protocol", R.Protocol}, {"local", R.Local},
+                                {"remote", R.Remote}, {"state", R.State},
+                                {"pid", qint64(R.Pid)}, {"process", R.Process}});
+      return Rows;
+    };
+    Actions.DiskProtection = []() -> QJsonArray {
+      AEGISDISK_STATE_OUTPUT State{};
+      if (!AegisDiskQueryState(&State))
+        return {QJsonObject{{"error", QString("AegisDisk: %1").arg(GetLastError())}}};
+      return {QJsonObject{{"disk", qint64(State.DiskNumber)}, {"partitionStyle", int(State.PartitionStyle)},
+                          {"enabled", bool(State.Enabled)}, {"auditOnly", bool(State.AuditOnly)},
+                          {"blockedWrites", QString::number(State.BlockedWriteCount)},
+                          {"blockedLayouts", QString::number(State.BlockedLayoutIoctlCount)},
+                          {"queuedEvents", qint64(State.PendingEventCount)}}};
+    };
+    Actions.Hotkeys = []() -> QJsonArray {
+      const auto Data = std::make_unique<HOTKEY_ENUM_OUTPUT>();
+      if (!EnumerateHotkeys(Data.get()))
+        return {QJsonObject{{"error", QString("Enumeration failed (%1)").arg(G_LastAegisCoreError)}}};
+      if (!Data->Count && !Data->TableAddress)
+        return {QJsonObject{{"error", TranslateText("Hotkey table not located")}}};
+      QJsonArray Rows;
+      const auto Names = HotKeySnapshotProcessNames();
+      for (ULONG I = 0; I < Data->Count && I < HOTKEY_MAX_ENTRIES; ++I) {
+        const auto &E = Data->Entries[I];
+        const auto It = Names.find(E.ProcessId);
+        Rows.append(QJsonObject{{"pid", qint64(E.ProcessId)},
+                                {"process", It == Names.end() ? QString() : It->second},
+                                {"key", HotKeyFormat::VirtualKeyName(E.VirtualKey)},
+                                {"modifiers", HotKeyFormat::ModifierName(E.Modifiers)},
+                                {"flags", HotKeyFormat::FlagsName(E.Flags)}, {"id", qint64(E.Id)}});
+      }
+      return Rows;
+    };
+    Actions.CaptureSnapshot = [](QString &Message) {
+      const auto Captured = SnapshotModel::CaptureSnapshotDocument();
+      Message = Captured.Failures.join('\n');
+      return SnapshotModel::DocumentJson(Captured.Document);
+    };
+    Actions.ParseSnapshot = [](const QByteArray &Bytes, QString &Error) {
+      SnapshotModel::SnapshotDocument Parsed;
+      return SnapshotModel::ParseDocument(Bytes, Parsed, Error)
+          ? SnapshotModel::DocumentJson(Parsed) : QJsonObject{};
+    };
+    Actions.CompareSnapshots = [](const QJsonObject &Left, const QJsonObject &Right, QString &Message) {
+      SnapshotModel::SnapshotDocument A, B;
+      QJsonArray Rows;
+      if (!SnapshotModel::ParseDocument(QJsonDocument(Left).toJson(), A, Message) ||
+          !SnapshotModel::ParseDocument(QJsonDocument(Right).toJson(), B, Message))
+        return Rows;
+      const auto Diff = SnapshotModel::BuildDiff(A, B);
+      Message = Diff.Warnings.join('\n');
+      for (const auto *Category : {&Diff.Processes, &Diff.Drivers, &Diff.Callbacks})
+        for (const auto &Row : *Category)
+          Rows.append(QJsonObject{{"category", Row.Category}, {"state", Row.State},
+                                  {"name", Row.PrimaryName}, {"summary", Row.Summary},
+                                  {"before", Row.OldValue}, {"after", Row.NewValue}});
+      for (auto It = Diff.CollectionDiffs.begin(); It != Diff.CollectionDiffs.end(); ++It)
+        for (const auto *State : {"added", "removed", "modified"})
+          for (const auto &Item : It.value().toObject().value(State).toArray()) {
+            auto Row = Item.toObject();
+            Row["category"] = It.key();
+            Row["state"] = State;
+            Rows.append(Row);
+          }
+      return Rows;
+    };
+    Actions.Save = [](QSize Size) {
+      if (Size.isValid()) {
+        SetConfigurationValueTransient("Application", "Width", Size.width());
+        SetConfigurationValueTransient("Application", "Height", Size.height());
+      }
+      return SaveConfiguration();
+    };
+    for (const auto &Preset : BuiltInThemePresets())
+      Actions.ThemePresets.append({QString::fromLatin1(Preset.Id), QString::fromLatin1(Preset.Label)});
+    Actions.RestoreTheme = [] {
+      auto Theme = ConfigurationSection("Theme");
+      ApplyDefaultThemeValues(Theme);
+      Configuration.insert("Theme", Theme);
+      BumpConfigurationGeneration();
+      SaveConfiguration();
+    };
+    Actions.ConsoleSnapshot = ConsoleOutputSnapshot;
+    Actions.ClearConsole = ClearConsoleOutput;
+    Actions.UseQt = [this] { ShowQt(); };
+    Actions.Started = [this] {
+      RequestRuntimeStartup(this);
+      const bool RestoreQt = PendingQtStartup;
+      PendingQtStartup = false;
+      if (RestoreQt && AegisNT::HasPremiumAccess())
+        QTimer::singleShot(0, this, [this] { ShowQt(); });
+    };
+    Actions.ApplyHotkey = [](bool ForChat) {
+      const auto Error = ForChat ? ApplyRuntimeChatHotkeyConfiguration()
+                                 : ApplyRuntimeHotkeyConfiguration();
+      if (!Error.isEmpty())
+        AppendConsoleOutput("[!] Hotkey: " + Error + "\n");
+      return Error;
+    };
+    Actions.ServerAddress = AuthServerAddress;
+    Actions.Logout = HandleLogout;
+    Actions.SavedPassword = [] { return DecryptPassword(ConfigurationValue("Account", "Password", "").toString()); };
+    Actions.PasswordChanged = [](const QString &Password) {
+      if (ConfigurationValue("Account", "SaveCredentials", false).toBool())
+        SetConfigurationValue("Account", "Password", EncryptPassword(Password));
+    };
+    Actions.Login = [](const QJsonObject &Data, const QString &User, const QString &Password, bool Remember, bool Auto) {
+      HandleLoginSuccess(nullptr, Data, User, Password, Remember, Auto);
+    };
+    Actions.Configure = [this](const QString &Section, const QString &Key, const QJsonValue &Value) {
+      if (!AegisNT::HasPremiumAccess() &&
+          (Section == "Visual" || (Section == "Application" &&
+           Key == "InterfaceRenderer" && Value.toString() == "Qt"))) {
+        if (Native) Native->Notice(TranslateText(Section == "Visual"
+            ? "Visual features require Premium edition."
+            : "The Qt interface requires Premium edition."));
+        return;
+      }
+      if (Section == "Theme" && (Key == "DarkMode" || Key == "Preset" || Key.endsWith("Color"))) {
+        auto Theme = ConfigurationSection("Theme");
+        if (Key == "DarkMode") SyncThemeDefaultsForMode(Theme, Value.toBool());
+        else if (Key == "Preset") ApplyThemePreset(Theme, Value.toString(), Theme.value("DarkMode").toBool());
+        else {
+          Theme.insert("Preset", KCustomThemePreset);
+          Theme.remove("ShaderPreset");
+          if (Key == "PageBackgroundColor") Theme.insert("BackgroundColor", Value);
+          if (Key == "CardSurfaceColor") Theme.insert("SurfaceColor", Value);
+        }
+        Configuration.insert("Theme", Theme);
+      }
+      SetConfigurationValue(Section, Key, Value);
+      if (Section == "Application" && Key == "Language") ApplyApplicationLanguage(Value.toString());
+    };
+    auto Next = std::make_unique<AegisNT::NlWorkspace>(std::move(Actions));
+    if (!Next->Initialize(Login)) {
+      if (Fluent) {
+        if (auto *Selector = Fluent->findChild<ComboBox *>("InterfaceRenderer")) {
+          const QSignalBlocker Block(Selector);
+          Selector->setCurrentIndex(0);
+        }
+        ShowErrorNotice(Fluent.get(), "Interface", "DirectX 11 initialization failed.");
+      } else {
+        qCritical("AegisNT: could not initialize the ImGui DirectX 11 renderer");
+      }
+      return false;
+    }
+    const bool Switching = bool(Fluent);
+    if (Fluent) {
+      if (auto *Chat = AegisNT::Chat::ChatWindow::FindForOwner(Fluent.get())) delete Chat;
+      Fluent->PrepareForRuntimeShutdown();
+      Fluent.reset();
+    }
+    Native = std::move(Next);
+    Native->installEventFilter(this);
+    SetupImGuiTray();
+    if (Switching) Native->RequestPage(15);
+    if (RememberSelection &&
+        ConfigurationValue("Application", "InterfaceRenderer", "ImGui") != "ImGui")
+      SetConfigurationValue("Application", "InterfaceRenderer", "ImGui");
+    G_HotkeyFilter.SetHandler([this](int Id) {
+      if (!Native) return false;
+      if (Id == KToggleHotkeyId && ToggleHotkey.Registered) {
+        if (Native->isVisible() && Native->windowState() != Qt::WindowMinimized) Native->hide();
+        else Restore();
+        return true;
+      }
+      if (Id == KChatHotkeyId && ChatHotkey.Registered) {
+        Restore();
+        if (Account.IsLoggedIn) Native->RequestPage(14);
+        else Native->Notice(TranslateText("Sign in to open Chat."));
+        return true;
+      }
+      return false;
+    });
+    qApp->installNativeEventFilter(&G_HotkeyFilter);
+    G_HotkeyReapplier = [this] { return ApplyWindowHotkey(false); };
+    G_ChatHotkeyReapplier = [this] { return ApplyWindowHotkey(true); };
+    for (bool ForChat : {false,true}) {
+      const auto Error = ApplyWindowHotkey(ForChat);
+      if (!Error.isEmpty()) {
+        AppendConsoleOutput("[!] Hotkey: " + Error + "\n");
+        Native->Notice(Error);
+      }
+    }
+    Native->show();
+    return true;
+  }
+
+  bool ShowQt() {
+    if (!AegisNT::HasPremiumAccess()) {
+      if (Native) {
+        Native->Notice(TranslateText("The Qt interface requires Premium edition."));
+        if (auto *Bridge = Native->PageBridge(); Bridge && Bridge->PageWidget(15)) {
+          if (auto *Selector = Bridge->PageWidget(15)->findChild<ComboBox *>("InterfaceRenderer")) {
+            const QSignalBlocker Block(Selector);
+            Selector->setCurrentIndex(1);
+          }
+        }
+      }
+      ApplyPremiumAccess();
+      return false;
+    }
+    PendingQtStartup = false;
+    if (Fluent) return true;
+    const bool Switching = bool(Native);
+    SetConfigurationValue("Application", "InterfaceRenderer", "Qt");
+    if (Switching)
+      ReleaseImGuiHotkeys();
+    AegisNT::InstallFluentCompatibility(*qApp);
+    ApplyConfiguredAppearance(nullptr);
+    Fluent = std::make_unique<AegisNTWindow>(Managed);
+    Fluent->UseImGui = [this] { ShowImGui(); };
+    const auto Area = Fluent->screen()->availableGeometry().size();
+    Fluent->resize(std::min(ConfigurationValue("Application","Width",1600).toInt(), std::max(900,Area.width()-40)),
+                   std::min(ConfigurationValue("Application","Height",1000).toInt(), std::max(620,Area.height()-40)));
+    Fluent->show();
+    Native.reset();
+    if (Switching) QTimer::singleShot(0, Fluent.get(), [this] {
+      if (auto *Nav = Fluent->findChild<NavigationPanel *>()) Nav->widget("15")->click();
+    });
+    return true;
+  }
+
+  void Restore() {
+    if (Fluent) Fluent->RestoreFromTray();
+    if (Native) {
+      Native->showNormal(); Native->raise(); Native->requestActivate();
+    }
+  }
+  void PrepareForRuntimeShutdown() {
+    if (Fluent) Fluent->PrepareForRuntimeShutdown();
+    if (Native) { ReleaseImGuiHotkeys(); Native.reset(); }
+  }
+  AegisNT::NlWorkspace *ImGuiWindow() const { return Native.get(); }
+
+private:
+  void ApplyPremiumAccess() {
+    if (!Fluent) return;
+    if (AegisNT::HasPremiumAccess()) {
+      Fluent->setEnabled(true);
+      return;
+    }
+    // Stop interaction immediately, but never destroy an account callback's
+    // widgets while the session listener list is still being dispatched.
+    Fluent->setEnabled(false);
+    if (PremiumFallbackQueued) return;
+    PremiumFallbackQueued = true;
+    QTimer::singleShot(0, this, [this] { CompletePremiumFallback(); });
+  }
+  void CompletePremiumFallback() {
+    if (!Fluent || AegisNT::HasPremiumAccess()) {
+      PremiumFallbackQueued = false;
+      ClosingPremiumModal.clear();
+      ClosingPremiumPopup.clear();
+      return;
+    }
+    // A single queued callback can still run inside QDialog::exec() or
+    // QMenu::exec(). Dismiss the active transient window, then let its caller
+    // unwind before destroying the Qt workspace and any stack-owned dialogs.
+    bool HasTransient = false;
+    if (auto *Modal = QApplication::activeModalWidget()) {
+      // Fluent dialogs may finish with a fade-out animation. Reject once so
+      // polling cannot restart that animation before exec() has returned.
+      if (ClosingPremiumModal.data() != Modal) {
+        ClosingPremiumModal = Modal;
+        if (auto *Dialog = qobject_cast<QDialog *>(Modal))
+          Dialog->reject();
+        else
+          Modal->close();
+      }
+      HasTransient = true;
+    } else
+      ClosingPremiumModal.clear();
+    if (auto *Popup = QApplication::activePopupWidget()) {
+      if (ClosingPremiumPopup.data() != Popup) {
+        ClosingPremiumPopup = Popup;
+        Popup->close();
+      }
+      HasTransient = true;
+    } else
+      ClosingPremiumPopup.clear();
+    if (HasTransient || QThread::currentThread()->loopLevel() > 1) {
+      QTimer::singleShot(25, this, [this] { CompletePremiumFallback(); });
+      return;
+    }
+    PremiumFallbackQueued = false;
+    if (ShowImGui(false, false)) {
+      Native->Notice(TranslateText("The Qt interface requires Premium edition."));
+    } else {
+      Fluent->hide();
+      QCoreApplication::exit(1);
+    }
+  }
+  bool eventFilter(QObject *Object, QEvent *Event) override {
+    if (Native && Object == Native.get() && Event->type() == QEvent::Close &&
+        ImGuiTray && ImGuiTray->isVisible() && !Native->IsLoginRequired()) {
+      Event->ignore();
+      Native->hide();
+      return true;
+    }
+    return QObject::eventFilter(Object, Event);
+  }
+  void SetupImGuiTray() {
+    G_TrayNotifier = [this](const QString &Message) {
+      if (Native) Native->Notice(Message);
+      if (Native && ImGuiTray && !Native->isVisible()) ImGuiTray->showMessage("NEVERLOSE", Message);
+    };
+    if (!QSystemTrayIcon::isSystemTrayAvailable()) return;
+    ImGuiTrayMenu = std::make_unique<QMenu>();
+    ImGuiTrayMenu->addAction(TranslateText("Restore"), this, [this] { Restore(); });
+    ImGuiTrayMenu->addAction(TranslateText("Hide"), this, [this] { if (Native) Native->hide(); });
+    ImGuiTrayMenu->addSeparator();
+    ImGuiTrayMenu->addAction(TranslateText("Exit"), qApp, &QCoreApplication::quit);
+    ImGuiTray = std::make_unique<QSystemTrayIcon>();
+    ImGuiTray->setIcon(qApp->windowIcon().isNull() ? qApp->style()->standardIcon(QStyle::SP_ComputerIcon) : qApp->windowIcon());
+    ImGuiTray->setToolTip("NEVERLOSE");
+    ImGuiTray->setContextMenu(ImGuiTrayMenu.get());
+    connect(ImGuiTray.get(), &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason Reason) {
+      if (Reason == QSystemTrayIcon::Trigger || Reason == QSystemTrayIcon::DoubleClick) Restore();
+    });
+    ImGuiTray->show();
+  }
+  void ReleaseImGuiHotkeys() {
+    if (!Native) return;
+    G_HotkeyReapplier = nullptr;
+    G_ChatHotkeyReapplier = nullptr;
+    G_TrayNotifier = nullptr;
+    ImGuiTray.reset(); ImGuiTrayMenu.reset();
+    UnregisterToggleHotkey();
+    UnregisterChatHotkey();
+    qApp->removeNativeEventFilter(&G_HotkeyFilter);
+    G_HotkeyFilter.SetHandler(nullptr);
+  }
+  const bool Managed;
+  bool PendingQtStartup = false;
+  bool PremiumFallbackQueued = false;
+  QPointer<QWidget> ClosingPremiumModal;
+  QPointer<QWidget> ClosingPremiumPopup;
+  std::unique_ptr<AegisNTWindow> Fluent;
+  std::unique_ptr<AegisNT::NlWorkspace> Native;
+  std::unique_ptr<QMenu> ImGuiTrayMenu;
+  std::unique_ptr<QSystemTrayIcon> ImGuiTray;
+};
+
+} // 命名空间
 
 // 单实例 IPC 通道名。第二个实例通过它把「唤起窗口」请求静默发给已运行实例，
 // 不再弹「already running」提示框。
@@ -3810,23 +4826,49 @@ static bool HasCommandLineSwitch(int Argc, char *Argv[], const char *Name) {
   return false;
 }
 
+// 取带值开关的相邻参数（--name value）；不存在返回空串。
+// 注入器侧以 b64: 前缀的 base64 编码传值，规避空格/引号问题。
+static QString CommandLineValue(int Argc, char *Argv[], const char *Name) {
+  for (int Index = 1; Index < Argc; ++Index) {
+    if (Argv[Index] != nullptr && lstrcmpiA(Argv[Index], Name) == 0 &&
+        Index + 1 < Argc && Argv[Index + 1] != nullptr) {
+      const QByteArray Value(Argv[Index + 1]);
+      if (Value.startsWith("b64:"))
+        return QString::fromUtf8(QByteArray::fromBase64(Value.mid(4)));
+      return QString::fromLocal8Bit(Value);
+    }
+  }
+  return {};
+}
+
 // 确保 Ring0Core 驱动服务已加载，供 --vmxon 使用。
 // 先直接试（驱动可能已由 UI 扫描路径加载）；失败才触发模块扫描并显式加载，
 // 避免无条件 ScanRuntimeModules 把 ./Drivers 下所有驱动都拉起来。
 static bool EnsureRing0CoreLoaded(QString *Error) {
+  AegisNTDriverTrace::Record("ensure-driver.begin");
   VT_STATUS_OUTPUT Probe{};
-  if (EnableVt(&Probe))
+  if (QueryVtStatus(&Probe)) {
+    AegisNTDriverTrace::Record("ensure-driver.existing-device");
     return true;   // 设备已可打开，驱动已在运行
+  }
 
   AegisNT::ModuleService &Service = AegisNT::GlobalModuleService();
+  AegisNTDriverTrace::Record("ensure-driver.module-scan.begin");
   Service.EnsureModulesScanned();
+  AegisNTDriverTrace::Record("ensure-driver.module-scan.return");
   for (AegisNT::ModuleEntry &Driver : Service.GetDriverModules()) {
     if (QString::fromStdString(Driver.Name).compare(
             QLatin1String("Ring0Core"), Qt::CaseInsensitive) != 0)
       continue;
-    if (Driver.Loaded)
+    if (Driver.Loaded) {
+      AegisNTDriverTrace::Record("ensure-driver.service-already-loaded");
       return true;
-    if (!Service.SetDriverLoaded(Driver, true, Error))
+    }
+    AegisNTDriverTrace::Record("ensure-driver.load-service.begin");
+    const bool Loaded = Service.SetDriverLoaded(Driver, true, Error);
+    AegisNTDriverTrace::Record("ensure-driver.load-service.return", 0, Loaded,
+                              Loaded ? 0 : GetLastError(), Driver.Loaded);
+    if (!Loaded)
       return false;
     return Driver.Loaded;
   }
@@ -3836,11 +4878,11 @@ static bool EnsureRing0CoreLoaded(QString *Error) {
 }
 
 // ============================================================
-// 控制台前端（unity 包含）
+// 控制台前端（合并编译包含）
 // ------------------------------------------------------------
-// 必须在匿名 namespace 关闭之后、main() 之前：这些实现要引用页面作用域
-// 的符号（MonitorSharedState、HotKeyFormat 等）。不能放进匿名 namespace
-// ——它们的 namespace AegisNT::Tui 会变成 {anon}::AegisNT::Tui，与
+// 必须在匿名命名空间关闭之后、main() 之前：这些实现要引用页面作用域
+// 的符号（MonitorSharedState、HotKeyFormat 等）。不能放进匿名命名空间
+// ——它们的命名空间 AegisNT::Tui 会变成 {anon}::AegisNT::Tui，与
 // TuiCore.h 里的声明不一致。
 // ============================================================
 #include "Source/Tui/TuiWidgets.cpp"
@@ -3856,10 +4898,38 @@ static bool EnsureRing0CoreLoaded(QString *Error) {
 #include "Source/Tui/TuiPagesMisc.cpp"
 #include "Source/Tui/TuiCore.cpp"
 
-int main(int Argc, char *Argv[]) {
+// 原进程入口改名为共享应用入口：EXE 与 DLL 两种形态走完全相同的启动路径
+// （登录 -> 主窗口 -> 事件循环），DLL 侧由 AegisDllEntry.cpp 调用。
+int AegisApplicationMain(int Argc, char *Argv[]) {
+  // 离线校验和往返转换使用与快照实验室相同的导入器，
+  // 并在登录、单实例激活或任何驱动初始化之前退出。
+  if (Argc >= 2 && QString::fromLocal8Bit(Argv[1]) == "--snapshot-verify") {
+    QCoreApplication App(Argc, Argv);
+    if (Argc < 3 || Argc > 4) { fprintf(stderr, "Usage: AegisNT --snapshot-verify input.json [roundtrip.json]\n"); return 2; }
+    QFile Input(QString::fromLocal8Bit(Argv[2]));
+    if (!Input.open(QIODevice::ReadOnly) || Input.size() > (128 << 20)) { fprintf(stderr, "Cannot read snapshot (128 MiB limit).\n"); return 2; }
+    SnapshotModel::SnapshotDocument Document; QString Error;
+    if (!SnapshotModel::ParseDocument(Input.readAll(), Document, Error)) { fprintf(stderr, "%s\n", Error.toUtf8().constData()); return 1; }
+    if (Argc == 4) {
+      QFile Output(QString::fromLocal8Bit(Argv[3])); const auto Bytes = SnapshotModel::SerializeDocument(Document);
+      if (!Output.open(QIODevice::WriteOnly | QIODevice::NewOnly) || Output.write(Bytes) != Bytes.size()) { fprintf(stderr, "Cannot create round-trip output.\n"); return 2; }
+    }
+    printf("Snapshot schema %d valid; %zu processes, %zu drivers, %zu callbacks, %lld collections\n", Document.Meta.SchemaVersion,
+        Document.Processes.size(), Document.Drivers.size(), Document.Callbacks.size(), static_cast<long long>(Document.Collections.size()));
+    return 0;
+  }
   // 控制台模式：--console 时只跑控制台前端，完全不创建窗口。
   const bool ConsoleOnly = HasCommandLineSwitch(Argc, Argv, "--console");
   const bool ConsoleChild = HasCommandLineSwitch(Argc, Argv, "--console-child");
+  const bool VmRequested = HasCommandLineSwitch(Argc, Argv, "--vmxon");
+  if (VmRequested) {
+    if (!AegisNTDriverTrace::Initialize()) {
+      fprintf(stderr, "Cannot commit VT startup diagnostic log (Win32 %lu).\n",
+              AegisNTDriverTrace::Error());
+      return 2;
+    }
+    AegisNTDriverTrace::Record("startup.main", 0, TRUE, 0, ConsoleOnly);
+  }
 
   // 单实例：已在运行则静默唤起它（含双击关联文件等场景），本进程直接退出。
   // 不再弹「already running」提示框。
@@ -3886,15 +4956,13 @@ int main(int Argc, char *Argv[]) {
   if (ConsoleOnly)
     return AegisNT::Tui::RunConsoleMode(Argc, Argv);
 
-  // GUI logs are captured through pipes. The interactive terminal owns its
-  // console in a child process; no hidden console or CRT rebinding is needed.
+  // 通过管道捕获 GUI 日志。交互式终端在子进程中拥有自己的
+  // 控制台，无需隐藏控制台或重新绑定 CRT。
 
   // 只有显式 --vmxon 才启用 VT-x/EPT；缺省保持驱动空闲，不执行 VMLAUNCH。
-  const bool VmRequested = HasCommandLineSwitch(Argc, Argv, "--vmxon");
-
   QGuiApplication::setAttribute(Qt::AA_DontCreateNativeWidgetSiblings);
   QApplication Application(Argc, Argv);
-  AegisNT::InstallFluentCompatibility(Application);
+  RuntimeShutdownGuard RuntimeCleanup([] { StopStandardIoCapture(); });
   Application.setApplicationName("AegisNT");
   Application.setApplicationDisplayName("AegisNT");
   Application.setOrganizationName("AegisNT");
@@ -3926,12 +4994,13 @@ int main(int Argc, char *Argv[]) {
   ApplyApplicationLanguage(ActiveLanguage);
   LanguageFilter = new RuntimeLanguageFilter(&Application);
   Application.installEventFilter(LanguageFilter);
-  QObject::connect(&Application, &QCoreApplication::aboutToQuit,
-                   [] { CleanupManagedDriversOnExit(); });
-EnsureThemeConfiguration();
-  ApplyConfiguredAppearance(nullptr);
+  EnsureThemeConfiguration();
 
   if (VmRequested) {
+    AppendConsoleOutput("[*] VT startup stage log: " +
+                        QString::fromStdWString(AegisNTDriverTrace::Path()) +
+                        "\n");
+    AegisNTDriverTrace::Record("gui.vmxon.begin");
     QString LoadError;
     if (!EnsureRing0CoreLoaded(&LoadError)) {
       AppendConsoleOutput("[!] --vmxon: Ring0Core unavailable: " + LoadError +
@@ -3953,16 +5022,64 @@ EnsureThemeConfiguration();
                 .arg(VtStatus.ActiveCpuCount));
       }
     }
+    AegisNTDriverTrace::Record("gui.vmxon.return");
   }
+
+  // 注入凭据（--auth-user/--auth-pass/--auth-guest，来自注入器设置页）：
+  // 跳过登录对话框，直接以注入的会话启动——guest 走受限模式，账号密码
+  // 走真实 /Login（失败降级 guest，不弹窗不退出）。普通启动先使用 ImGui
+  // 登录；保存的 Qt 偏好只有在服务端确认高级版后才恢复。
+  const QString InjectedUser = CommandLineValue(Argc, Argv, "--auth-user");
+  QString InjectedPass = CommandLineValue(Argc, Argv, "--auth-pass");
+  const bool InjectedGuest = HasCommandLineSwitch(Argc, Argv, "--auth-guest");
+  const bool InjectedAuth =
+      InjectedGuest || !InjectedUser.isEmpty() || !InjectedPass.isEmpty();
 
   int Result = 0;
   {
-    if (!RunLoginFlow(nullptr)) {
-      // 用户关闭登录对话框:退出程序。
-      StopStandardIoCapture();
-      return 0;
+    const bool PreferQt = ConfigurationValue("Application", "InterfaceRenderer", "ImGui") == "Qt";
+    if (InjectedAuth && (InjectedGuest || InjectedUser.isEmpty())) {
+      // guest：与登录框 Skip 相同的受限语义（本地工具可用，Account/Chat 页禁用）。
+      Account = {};
+      AegisNT::NotifyAccountSessionChanged();
+    } else if (InjectedAuth) {
+      // 真实登录：凭据来自注入器，直接请求服务器校验；失败降级 guest。
+      QJsonObject Response;
+      QString Error;
+      const bool NetworkOk = PostJsonRequestBlocking(
+          "/Login",
+          {{"UserName", InjectedUser}, {"Password", Sha256Hex(InjectedPass)}},
+          6000, &Response, &Error);
+      const bool ServerSuccess =
+          NetworkOk && Response.value("success").toBool();
+      if (ServerSuccess)
+        HandleLoginSuccess(nullptr, Response.value("data").toObject(),
+                           InjectedUser, InjectedPass,
+                           /*RememberMe*/ false, /*AutoLogin*/ false,
+                           /*PersistCredentials*/ false);
+      if (!ServerSuccess || !Account.IsLoggedIn) {
+        QString Reason = Error;
+        if (Reason.isEmpty())
+          Reason = Response.value("message").toString();
+        if (Reason.isEmpty())
+          Reason = "login rejected";
+        Account = {};
+        AegisNT::NotifyAccountSessionChanged();
+        // 提示只含服务器消息/网络错误，绝不含密码。
+        AppendConsoleOutput(QString("[!] Injected login failed (%1); "
+                                    "continuing as guest.\n")
+                                .arg(Reason));
+      } else {
+        AppendConsoleOutput(QString("[*] Injected login succeeded: %1\n")
+                                .arg(Account.UserName));
+      }
     }
-    AegisNTWindow Window;
+    WorkspaceWindows Window(InjectedAuth, PreferQt);
+    if (PreferQt && AegisNT::HasPremiumAccess()) {
+      if (!Window.ShowQt()) return 1;
+    } else if (!Window.ShowImGui(!InjectedAuth, false)) {
+      return 1;
+    }
     // 单实例服务端：第二实例（如双击关联文件）连上来即唤起本窗口，
     // 静默处理，不弹任何提示。
     QLocalServer::removeServer(QLatin1String(KSingleInstanceChannel));
@@ -3973,45 +5090,28 @@ EnsureThemeConfiguration();
                                   InstanceServer.nextPendingConnection()) {
                          QObject::connect(Client, &QLocalSocket::disconnected,
                                           Client, &QLocalSocket::deleteLater);
-                         Window.RestoreFromTray();
+                         Window.Restore();
                          Client->disconnectFromServer();
                        }
                      });
     InstanceServer.listen(QLatin1String(KSingleInstanceChannel));
-    const QRect Available = Window.screen()->availableGeometry();
-    const int ConfiguredWidth =
-        ConfigurationValue("Application", "Width", 1600).toInt();
-    const int ConfiguredHeight =
-        ConfigurationValue("Application", "Height", 1000).toInt();
-    const int Width =
-        std::min(ConfiguredWidth, std::max(900, Available.width() - 40));
-    const int Height =
-        std::min(ConfiguredHeight, std::max(620, Available.height() - 40));
-    Window.resize(Width, Height);
-    Window.show();
+    QObject::connect(&Application, &QCoreApplication::aboutToQuit, &Window,
+                     [&Window] {
+                       Window.PrepareForRuntimeShutdown();
+                       CleanupRuntimeOnExit();
+                     });
     Result = Application.exec();
+    Window.PrepareForRuntimeShutdown();
+    CleanupRuntimeOnExit();
   }
 
-  if (ActiveConsoleProcess &&
-      ActiveConsoleProcess->state() != QProcess::NotRunning) {
-    ActiveConsoleProcess->kill();
-    ActiveConsoleProcess->waitForFinished(1000);
-  }
-  if (ModuleRunning.load() && !RunningModulePath.isEmpty()) {
-    if (ModuleEntry *RunningModule = FindDllModule(RunningModulePath);
-        RunningModule && RunningModule->Handle) {
-      const auto StopModule = reinterpret_cast<void (*)()>(
-          GetProcAddress(RunningModule->Handle, "StopModule"));
-      if (StopModule)
-        StopModule();
-    }
-  }
-  UnprotectProcess(GetCurrentProcessId());
-  CleanupManagedDriversOnExit();
-  if (!ModuleRunning.load()) {
-    for (ModuleEntry &Module : DllModules)
-      DestroyModuleInstance(Module);
-  }
-  StopStandardIoCapture();
   return Result;
 }
+
+#ifndef AEGIS_DLL_BUILD
+// EXE 形态入口：qtmain(WinMain) 垫片调用这里。DLL 形态下不编译 main，
+// 由 AegisDllEntry.cpp 的引导线程/导出函数进入同一启动路径。
+int main(int Argc, char *Argv[]) {
+  return AegisApplicationMain(Argc, Argv);
+}
+#endif

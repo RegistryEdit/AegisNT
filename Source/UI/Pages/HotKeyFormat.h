@@ -108,4 +108,4 @@ inline QString FlagsName(ULONG Flags) {
   return Parts.join(", ");
 }
 
-} // namespace HotKeyFormat
+} // 命名空间 HotKeyFormat

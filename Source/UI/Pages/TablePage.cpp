@@ -108,6 +108,7 @@ QWidget *CreateTablePage() {
   Toolbar->addWidget(Refresh);
   Layout->addLayout(Toolbar);
   auto *Table = MakeTable({"Index", "Name", "Address", "Module / Symbol", "State", "Metadata"});
+  Table->model()->setProperty("LanguageMessageColumns", QStringList{"Name", "Metadata"});
   Table->setContextMenuPolicy(Qt::CustomContextMenu);
   Table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
   Table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
@@ -474,8 +475,8 @@ QWidget *CreateTablePage() {
         AddRow("-", "(empty)", "-",
                "No kernel APCs are queued right now; the inventory is empty.");
 
-      /* ---- 投递捕获（hook KeInsertQueueApc / KiInsertQueueApc）----
-         被动快照通常为空；这里展示 hook 捕获到的投递。进入页面时用 Drain
+      /* ---- 投递捕获（挂钩 KeInsertQueueApc / KiInsertQueueApc）----
+         被动快照通常为空；这里展示钩子捕获到的投递。进入页面时用 Drain
          一次性填充，之后由 500ms 定时器增量追加（见 ApcLive）。 */
       {
         const ULONG MaxShow = APC_CAPTURE_MAX_ENTRIES;
@@ -626,7 +627,7 @@ QWidget *CreateTablePage() {
                         .arg(Kind->itemText(Tab)));
 
     QPointer<QWidget> SafePage(Page);
-    std::thread([SafePage, Kind, Status, Refresh, RefreshIndicator, State,
+    AegisNT::StartBackgroundWork([SafePage, Kind, Status, Refresh, RefreshIndicator, State,
                  Populate, Tab, ShowResult] {
       DWORD ErrorCode = ERROR_SUCCESS;
       bool Success = false;
@@ -720,7 +721,7 @@ QWidget *CreateTablePage() {
               ShowSuccessNotice(SafePage, "Table", "Selected table loaded.");
           },
           Qt::QueuedConnection);
-    }).detach();
+    });
   };
   const auto Query = [Page, Status, Refresh, RefreshIndicator, State,
                       Populate, Kind, LoadTabAsync](bool ShowResult) {
@@ -733,7 +734,7 @@ QWidget *CreateTablePage() {
     Status->setText("Reading system tables...");
     QPointer<QWidget> SafePage(Page);
     const int SelectedTab = Kind->currentIndex();
-    std::thread([SafePage, Status, Refresh, RefreshIndicator, State, Populate,
+    AegisNT::StartBackgroundWork([SafePage, Status, Refresh, RefreshIndicator, State, Populate,
                  ShowResult, SelectedTab, LoadTabAsync] {
       auto Result = std::make_shared<TableQueryResult>();
       Result->Success = QuerySystemTables(&Result->Summary) != FALSE;
@@ -772,7 +773,7 @@ QWidget *CreateTablePage() {
             Populate();
           },
           Qt::QueuedConnection);
-    }).detach();
+    });
   };
   // 右键菜单：PiDDB(5)、DPC(10)、APC(11) 支持逐条移除；IO Timer(1) 仅提示；
   // 其余标签页按 RemoveTarget 是否非零决定是否显示 Remove。
@@ -938,8 +939,8 @@ QWidget *CreateTablePage() {
   /* APC 投递捕获开关：读取当前状态后反转。 */
   QObject::connect(ApcCaptureToggle, &QPushButton::clicked, Page,
                    [=] {
-                     /* Query first: the label may have been translated or
-                        refreshed asynchronously and is not a state store. */
+                     /* 先查询：标签可能已被翻译或异步刷新，
+                        不能用作状态存储。 */
                      APC_CAPTURE_CTL_OUTPUT Current{};
                      if (!ApcCaptureQuery(&Current)) {
                        ShowErrorNotice(Page, "APC Capture",
@@ -1004,7 +1005,7 @@ QWidget *CreateTablePage() {
                      if (ApcLive->InFlight)
                        return;
                      ApcLive->InFlight = true;
-                     std::thread([ApcLive, AppendCaptureRows] {
+                     AegisNT::StartBackgroundWork([ApcLive, AppendCaptureRows] {
                        const ULONG MaxShow = APC_CAPTURE_MAX_ENTRIES;
                        std::vector<BYTE> Buf(sizeof(APC_CAPTURE_OUTPUT) +
                                              sizeof(APC_CAPTURE_ENTRY) *
@@ -1031,7 +1032,7 @@ QWidget *CreateTablePage() {
                                                  (ULONG)Copy.size());
                            },
                            Qt::QueuedConnection);
-                     }).detach();
+                     });
                    });
 
   /* 滚动到底部以外时暂停自动追加；回到底部恢复。 */

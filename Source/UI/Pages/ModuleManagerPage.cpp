@@ -122,15 +122,22 @@ QWidget *CreateModuleManagerPage() {
           "Wait for the running module to finish before reloading modules.");
       return;
     }
-    ScanRuntimeModules();
-    Populate();
-    ShowSuccessNotice(Page, "ModuleManager", "Modules reloaded.");
+    Page->setEnabled(false);
+    RequestRuntimeModuleScan(Page, [Page, Populate] {
+      Page->setEnabled(true);
+      Populate();
+      ShowSuccessNotice(Page, "ModuleManager", "Modules reloaded.");
+    }, true);
   });
   QObject::connect(
       AddModule, &QPushButton::clicked, Page, [Page, Kind, Populate] {
+        if (RuntimeModulesScanning() || ModuleRunning.load())
+          return;
         const QString Path = FluentFileDialog::getOpenFileName(
             Page, "Select DLL", QString(), "DLL files (*.dll)");
-        if (Path.isEmpty())
+        // 模态文件对话框会运行事件循环；对话框打开期间可能已开始
+        // 重新扫描。绝不向等待发布的列表追加条目。
+        if (Path.isEmpty() || RuntimeModulesScanning() || ModuleRunning.load())
           return;
         const QString AbsolutePath = QFileInfo(Path).absoluteFilePath();
         const bool Exists = std::any_of(
@@ -237,7 +244,10 @@ QWidget *CreateModuleManagerPage() {
         Menu->exec(Table->viewport()->mapToGlobal(Position));
       });
 
-  EnsureRuntimeModulesScanned();
-  Populate();
+  Page->setEnabled(false);
+  RequestRuntimeModuleScan(Page, [Page, Populate] {
+    Page->setEnabled(true);
+    Populate();
+  });
   return Page;
 }

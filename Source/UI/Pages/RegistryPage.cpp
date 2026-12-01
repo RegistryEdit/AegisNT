@@ -59,6 +59,7 @@ private:
     SourceCombo->setCurrentIndex(0);
     SourceCombo->setMinimumWidth(170);
     PathCombo = new ComboBox;
+    PathCombo->setProperty("LanguagePreserveData", true);
     PathCombo->setMinimumWidth(260);
     const auto AddPathOption = [this](const QString &Label,
                                       const QString &Path) {

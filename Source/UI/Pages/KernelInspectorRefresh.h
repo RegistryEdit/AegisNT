@@ -7,8 +7,8 @@
 #include <QTimer>
 #include <QWidget>
 
-// All scheduling runs on the GUI thread. A single timer coalesces page/tab
-// changes and defers requests while the refresh button is disabled.
+// 所有调度均在 GUI 线程运行。单个定时器合并页面/标签页
+// 变更，并在刷新按钮禁用时延后请求。
 class KernelInspectorRefresh final : public QObject {
 public:
   KernelInspectorRefresh(QWidget *Page, QAbstractButton *Refresh)

@@ -64,7 +64,7 @@ struct TuiTableView {
   std::string Render(int Columns = 0) const;
 };
 
-// Scope captures ActiveTable from legacy RenderText without altering pages.
+// 作用域从旧版 RenderText 捕获 ActiveTable，不修改页面。
 class TuiTableCapture {
 public:
   explicit TuiTableCapture(const TuiTable *Target);
@@ -204,7 +204,7 @@ void EraseLastUtf8(std::string &Text);
 
 namespace TuiClipboard {
 void Set(const std::string &Text);
-} // namespace TuiClipboard
+} // 命名空间 TuiClipboard
 
 // "48 8B 05"、"0x48,0x8b" 等格式；失败时返回 false 并写 ErrorText。
 bool ParseHexBytes(const std::string &Text, std::vector<unsigned char> &Bytes,
@@ -224,4 +224,4 @@ bool StartsWithCi(const std::string &Text, const std::string &Prefix);
 std::vector<std::string> WrapText(const std::string &Text, int Width,
                                   const std::string &Indent = {});
 
-} // namespace AegisNT::Tui
+} // 命名空间 AegisNT::Tui

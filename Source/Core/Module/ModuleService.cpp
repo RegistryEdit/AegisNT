@@ -1,5 +1,7 @@
 #include "ModuleService.h"
 #include "../Configuration/ConfigurationManager.h"
+#include "../../Services/ModuleManifest.h"
+#include "../Runtime/RuntimePaths.h"
 #include <QDir>
 #include <QFileInfo>
 
@@ -18,15 +20,16 @@ static std::string Utf8Bytes(const QString &Str) {
 static QString ResolveRuntimePath(const QString &Path) {
     if (QFileInfo(Path).isAbsolute())
         return Path;
-    return QDir::current().absoluteFilePath(Path);
+    // 模块基目录(EXE=exe 目录 / DLL=DLL 目录)，不用进程 CWD：
+    // 注入宿主进程后 CWD 不可预期。
+    return QDir(AegisRuntimeDirPath()).absoluteFilePath(Path);
 }
 
 ModuleService::ModuleService() = default;
 
 ModuleService::~ModuleService() {
-    // 清理加载的模块
-    for (ModuleEntry &Module : DllModules)
-        DestroyModuleInstance(Module);
+    if (!ShuttingDown)
+        CleanupOnExit();
 }
 
 QString ModuleService::NormalizedServiceName(QString Name) const {
@@ -91,8 +94,17 @@ void ModuleService::DestroyModuleInstance(ModuleEntry &Module) {
 }
 
 bool ModuleService::LoadModuleInstance(ModuleEntry &Module, QString *Error) {
+    if (ShuttingDown) {
+        if (Error) *Error = "Module service is shutting down.";
+        return false;
+    }
     if (Module.Loaded && Module.Handle && Module.ModuleInstance)
         return true;
+    QJsonObject Manifest; QString ManifestError;
+    if (!ValidateModuleManifest(QString::fromStdString(Module.Path), Manifest, ManifestError)) {
+        if (Error) *Error = ManifestError;
+        return false;
+    }
 
     const std::wstring Path = QString::fromStdString(Module.Path).toStdWString();
     HMODULE Handle = LoadLibraryW(Path.c_str());
@@ -123,6 +135,7 @@ bool ModuleService::LoadModuleInstance(ModuleEntry &Module, QString *Error) {
     }
 
     Module.Handle = Handle;
+    Module.SupportsCancel = GetProcAddress(Handle, "StopModule") != nullptr;
     Module.ModuleInstance = Instance;
 
     // 应用缓存的选项值
@@ -178,6 +191,10 @@ ModuleEntry ModuleService::ProbeModuleFile(const QString &Path) {
 }
 
 bool ModuleService::SetDriverLoaded(ModuleEntry &Module, bool Loaded, QString *Error) {
+    if (ShuttingDown && Loaded) {
+        if (Error) *Error = "Module service is shutting down.";
+        return false;
+    }
     const std::wstring Service =
         QString::fromStdString(Module.ServiceName).toStdWString();
     DWORD Result = 1;
@@ -211,7 +228,7 @@ bool ModuleService::QueryDriverLoadedState(ModuleEntry &Module) {
 }
 
 void ModuleService::ScanRuntimeModules() {
-    if (ModuleRunning.load())
+    if (ShuttingDown || ModuleRunning.load())
         return;
 
     // 清理旧模块
@@ -349,6 +366,10 @@ void ModuleService::CleanupManagedDriversOnExit() {
         ModuleEntry &Driver = *It;
         if (!Driver.Loaded)
             continue;
+        // 旧版运行时可能已经释放过该服务。
+        Driver.Loaded = QueryDriverLoadedState(Driver);
+        if (!Driver.Loaded)
+            continue;
 
         QString Error;
         if (!SetDriverLoaded(Driver, false, &Error)) {
@@ -365,10 +386,20 @@ void ModuleService::CleanupManagedDriversOnExit() {
     }
 }
 
+void ModuleService::CleanupOnExit() {
+    ShuttingDown = true;
+    // 正在运行的模块必须先由其执行方回收完成。
+    if (ModuleRunning.load())
+        return;
+    for (auto It = DllModules.rbegin(); It != DllModules.rend(); ++It)
+        DestroyModuleInstance(*It);
+    CleanupManagedDriversOnExit();
+}
+
 // 全局实例
 ModuleService &GlobalModuleService() {
     static ModuleService Instance;
     return Instance;
 }
 
-} // namespace AegisNT
+} // 命名空间 AegisNT

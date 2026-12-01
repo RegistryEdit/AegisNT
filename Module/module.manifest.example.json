@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "architecture": "x64",
+  "dependencies": [
+    { "path": "support.dll" }
+  ]
+}

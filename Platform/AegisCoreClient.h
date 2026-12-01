@@ -132,4 +132,4 @@ AegisCoreClient &GlobalAegisCoreClient();
 // 后向兼容：保留旧的全局变量名
 extern thread_local DWORD G_LastAegisCoreError;
 
-} // namespace AegisNT
+} // 命名空间 AegisNT

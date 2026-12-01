@@ -34,6 +34,7 @@ struct ModuleEntry {
     void *ModuleInstance = nullptr;
     bool Loaded = false;
     bool Valid = false;
+    bool SupportsCancel = false;
 };
 
 /**
@@ -100,12 +101,14 @@ public:
 
     // 清理
     void CleanupManagedDriversOnExit();
+    void CleanupOnExit();
 
 private:
     std::vector<ModuleEntry> DllModules;
     std::vector<ModuleEntry> DriverModules;
     std::atomic_bool ModuleRunning{false};
     bool ModulesScanned = false;
+    bool ShuttingDown = false;
     QString RunningModulePath;
 
     // 辅助函数
@@ -116,4 +119,4 @@ private:
 // 全局实例访问
 ModuleService &GlobalModuleService();
 
-} // namespace AegisNT
+} // 命名空间 AegisNT

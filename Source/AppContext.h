@@ -20,6 +20,7 @@ struct AccountSession {
   QString UserName;
   QString Title;
   int UserType = 0;
+  bool Premium = false;
   QString Token;
 };
 
@@ -37,6 +38,7 @@ struct AppContext {
   bool ModulesScanned = false;
   std::atomic_bool ModuleRunning = false;
   std::atomic_bool DriverShutdownPerformed = false;
+  std::atomic_bool RuntimeShutdownStarted = false;
   QString RunningModulePath;
   QString HandleLabPresetSearch;
   quint64 HandleLabPresetPid = 0;
@@ -46,7 +48,9 @@ struct AppContext {
 };
 
 AppContext &ApplicationContext();
+// Entitlements come from the validated, in-memory session, never saved flags.
+bool HasPremiumAccess();
 void NotifyAccountSessionChanged();
 void NotifyUserTitleChanged(const QString &UserName, const QString &Title);
 
-} // namespace AegisNT
+} // 命名空间 AegisNT

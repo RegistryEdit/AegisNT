@@ -325,7 +325,7 @@ private:
     if (Report)
       StateLabel->setText("Refreshing protection state...");
     QPointer<DiskProtectionPage> Page(this);
-    std::thread([Page, Report, ReloadForm] {
+    AegisNT::StartBackgroundWork([Page, Report, ReloadForm] {
       AEGISDISK_STATE_OUTPUT State{};
       const bool Ok = AegisDiskQueryState(&State);
       const DWORD Error = Ok ? ERROR_SUCCESS : GetLastError();
@@ -340,7 +340,7 @@ private:
             Page->ApplyStateSnapshot(Report, ReloadForm, Ok, Error, State);
           },
           Qt::QueuedConnection);
-    }).detach();
+    });
   }
 
   void ApplyStateSnapshot(bool Report, bool ReloadForm, bool Ok, DWORD Error,

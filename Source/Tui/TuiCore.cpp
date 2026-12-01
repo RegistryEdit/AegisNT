@@ -40,14 +40,15 @@ std::function<void(bool)> G_ConsoleVisibleChanged;
 
 namespace {
 
-// Private inherited pipes carry session state; never passwords, argv tokens or
-// files.
+// 会话状态通过继承的私有管道传递；绝不使用密码、argv 令牌或
+// 文件传递。
 QByteArray SessionPacket() {
   QJsonObject Object{{"type", "session"},
                      {"version", 1},
                      {"loggedIn", Account.IsLoggedIn},
                      {"user", Account.UserName},
                      {"title", Account.Title},
+                     {"premium", Account.Premium},
                      {"userType", Account.UserType},
                      {"token", Account.IsLoggedIn ? Account.Token : QString()}};
   return QJsonDocument(Object).toJson(QJsonDocument::Compact) + '\n';
@@ -69,6 +70,7 @@ bool ApplySessionPacket(const QJsonObject &Object) {
   Account.IsLoggedIn = LoggedIn;
   Account.UserName = Object.value("user").toString();
   Account.Title = Object.value("title").toString();
+  Account.Premium = Object.value("premium").toBool();
   Account.UserType = Object.value("userType").toInt();
   Account.Token = LoggedIn ? Token : QString();
   if (SessionPacket() != Before) {
@@ -150,9 +152,15 @@ bool &IntegratedConsoleStopRequested() {
   return Requested;
 }
 
+QPointer<QProcess> &IntegratedConsoleHandle() {
+  static QPointer<QProcess> Process;
+  return Process;
+}
+
 QProcess *IntegratedConsoleProcess() {
   static QProcess *Process = [] {
     auto *Created = new QProcess(qApp);
+    IntegratedConsoleHandle() = Created;
     Created->setProcessChannelMode(QProcess::SeparateChannels);
     QObject::connect(Created, &QProcess::started, Created,
                      [Created] { Created->write(SessionPacket()); });
@@ -174,8 +182,8 @@ QProcess *IntegratedConsoleProcess() {
         });
     QObject::connect(Created, &QProcess::readyReadStandardError, Created,
                      [Created] {
-                       Created->readAllStandardError(); // Drain without logging
-                                                        // session payloads.
+                       Created->readAllStandardError(); // 排空管道，但不记录
+                                                        // 会话载荷。
                      });
     const QPointer<QProcess> Guard(Created);
     AegisNT::ApplicationContext().AccountSessionListeners.push_back([Guard] {
@@ -184,13 +192,6 @@ QProcess *IntegratedConsoleProcess() {
       if (Guard->state() == QProcess::Running)
         Guard->write(SessionPacket());
       return true;
-    });
-    QObject::connect(qApp, &QCoreApplication::aboutToQuit, Created, [Created] {
-      ConsoleShuttingDown = true;
-      if (Created->state() != QProcess::NotRunning) {
-        Created->kill();
-        Created->waitForFinished(1500);
-      }
     });
     QObject::connect(
         Created, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
@@ -209,8 +210,8 @@ QProcess *IntegratedConsoleProcess() {
           }
           if (!Wanted)
             return;
-          // Closing the child console ends only this process. Keep
-          // the GUI alive and mirror that close into Settings.
+          // 关闭子控制台仅结束此进程。保持 GUI 运行，
+          // 并将关闭状态同步到设置中。
           SetConfigurationValue("Application", "ConsoleVisible", false);
           if (G_ConsoleVisibleChanged)
             G_ConsoleVisibleChanged(false);
@@ -226,7 +227,11 @@ bool StartIntegratedConsoleProcess() {
   QProcess *Process = IntegratedConsoleProcess();
   if (Process->state() != QProcess::NotRunning)
     return true;
-  Process->setProgram(QCoreApplication::applicationFilePath());
+  // 集成终端子进程必须是本目录下的 AegisNT.exe：DLL 形态下
+  // applicationFilePath() 会指向宿主进程(如 explorer.exe)，不能用。
+  const QString ConsoleChildProgram =
+      AegisRuntimeDirPath() + "/AegisNT.exe";
+  Process->setProgram(ConsoleChildProgram);
   Process->setArguments(
       {QStringLiteral("--console"), QStringLiteral("--console-child")});
   Process->setCreateProcessArgumentsModifier(
@@ -340,7 +345,7 @@ void SwitchPage(int NewIndex) {
 void InitializeShell() {
   ShellState &State = Shell();
   std::vector<std::string> Entries;
-  for (const PageDefinition &Definition : AegisNT::PageDefinitions())
+  for (const PageDefinition &Definition : AegisNT::ConsolePageDefinitions())
     Entries.push_back(
         TranslateText(QString::fromUtf8(Definition.Title)).toStdString());
   State.NavEntries = std::move(Entries);
@@ -370,9 +375,9 @@ TuiTable PageListTable(const std::vector<int> &Indices) {
   Table.RightAlign = {true, false, false};
   for (int Index : Indices) {
     const auto &Definition =
-        AegisNT::PageDefinitions()[static_cast<size_t>(Index)];
-    // Help must not instantiate pages: OnEnter can scan/load drivers or start
-    // I/O.
+        AegisNT::ConsolePageDefinitions()[static_cast<size_t>(Index)];
+    // 帮助功能不得实例化页面：OnEnter 可能扫描/加载驱动或启动
+    // 输入/输出操作。
     Table.Rows.push_back(TuiRow{
         {std::to_string(Index + 1), Definition.Title,
          PageRequiresAccountSession(Index) && !Account.IsLoggedIn ? "Sign in"
@@ -408,15 +413,15 @@ int ResolvePageIndex(const std::string &Query) {
   const auto &Entries = Shell().NavEntries;
   for (size_t Index = 0; Index < Entries.size(); ++Index)
     if (LowerAscii(Entries[Index]) == Needle ||
-        LowerAscii(AegisNT::PageDefinitions()[Index].Title) == Needle)
+        LowerAscii(AegisNT::ConsolePageDefinitions()[Index].Title) == Needle)
       return static_cast<int>(Index);
   int Match = -1;
   for (size_t Index = 0; Index < Entries.size(); ++Index) {
     if (LowerAscii(Entries[Index]).find(Needle) != std::string::npos ||
-        LowerAscii(AegisNT::PageDefinitions()[Index].Title).find(Needle) !=
+        LowerAscii(AegisNT::ConsolePageDefinitions()[Index].Title).find(Needle) !=
             std::string::npos) {
       if (Match >= 0)
-        return -2; // Never silently enter a different page.
+        return -2; // 绝不静默进入其他页面。
       Match = static_cast<int>(Index);
     }
   }
@@ -434,6 +439,12 @@ struct BuiltinHelp {
   int Group;
 };
 const BuiltinHelp kBuiltins[] = {
+    {"ops", "ops <domain> [mode] [key=value ...]  system operations", "ops <domain> [mode] [key=value ...]  系统扩展操作", 2},
+    {"tasks", "tasks [id]            list tasks or inspect one", "tasks [id]            查看任务历史或单项结果", 2},
+    {"task-cancel", "task-cancel <id>      cancel pending work", "task-cancel <id>      取消待处理工作", 2},
+    {"task-export", "task-export <id> <path> export complete log", "task-export <id> <path> 导出完整任务日志", 2},
+    {"file-recovery", "file-recovery        list recovery manifests", "file-recovery        查看隔离与重启删除记录", 2},
+    {"file-restore", "file-restore <manifest> restore a quarantined file", "file-restore <manifest> 恢复隔离文件", 2},
     {"pages", "pages                  browse available pages", "pages                  浏览全部页面", 0},
     {"use", "use <page>             enter by name or number", "use <page>             按名称或序号进入页面", 0},
     {"back", "back                   return home", "back                   返回主提示符", 0},
@@ -465,7 +476,7 @@ void PrintHelpLine(const std::string &Text) {
   for (const auto &Line : WrapText(Text, TerminalColumns() - 1, "  "))
     WriteConsoleLine(Paint(Line, TuiTone::Muted));
 }
-// Command column in accent, description in gray; continuation lines stay gray.
+// 命令列使用强调色，说明使用灰色；续行保持灰色。
 void PrintUsageLine(const std::string &Text) {
   const auto Lines = WrapText(Text, TerminalColumns() - 1, "  ");
   for (size_t I = 0; I < Lines.size(); ++I) {
@@ -538,6 +549,26 @@ void PrintSnapshot() {
   PrintPageFragment(State.ViewSuffix);
 }
 
+bool WaitForConsoleRuntimeModules(int TimeoutMs) {
+  if (!RuntimeModulesScanning())
+    return true;
+  if (TimeoutMs <= 0)
+    return false;
+  QEventLoop Loop;
+  QTimer Poll;
+  QTimer Deadline;
+  Deadline.setSingleShot(true);
+  QObject::connect(&Poll, &QTimer::timeout, &Loop, [&] {
+    if (!RuntimeModulesScanning())
+      Loop.quit();
+  });
+  QObject::connect(&Deadline, &QTimer::timeout, &Loop, &QEventLoop::quit);
+  Poll.start(20);
+  Deadline.start(TimeoutMs);
+  Loop.exec();
+  return !RuntimeModulesScanning();
+}
+
 void PrintPageText(TuiPage &Page) {
   auto &State = Shell();
   State.DisplayValid = false;
@@ -552,6 +583,9 @@ void PrintPageText(TuiPage &Page) {
   });
   Loading.start(300);
   const auto Wait = [&] {
+    if (!WaitForConsoleRuntimeModules(
+            std::max(0, 10000 - static_cast<int>(Budget.elapsed()))))
+      return false;
     return WaitForTuiTasks(std::max(0, 10000 - static_cast<int>(Budget.elapsed())));
   };
   if (!Wait()) {
@@ -728,7 +762,7 @@ void RunSearch(const std::string &Argument) {
   for (int Index : AllPageIndices())
     if (LowerAscii(Shell().NavEntries[static_cast<size_t>(Index)])
                 .find(Needle) != std::string::npos ||
-        LowerAscii(AegisNT::PageDefinitions()[static_cast<size_t>(Index)].Title)
+        LowerAscii(AegisNT::ConsolePageDefinitions()[static_cast<size_t>(Index)].Title)
                 .find(Needle) != std::string::npos)
       Matches.push_back(Index);
   if (Matches.empty()) {
@@ -796,7 +830,7 @@ bool RunPageCommand(const std::string &Line, std::vector<std::string> &Args) {
   for (const TuiCommand &Command : Page->CommandsStorage()) {
     if (LowerAscii(Command.Name) != Name)
       continue;
-    // Copy before calling: handlers can rebuild the command registry.
+    // 调用前先复制：处理器可能重建命令注册表。
     const auto Handler = Command.Handler;
     std::vector<std::string> Rest(Args.begin() + 1, Args.end());
     (void)Line;
@@ -810,10 +844,10 @@ bool RunPageCommand(const std::string &Line, std::vector<std::string> &Args) {
   return false;
 }
 
-// Memory-only input history lives with the reader; defined below Reader().
+// 仅驻留内存的输入历史与读取器同生命周期；定义位于 Reader() 之后。
 std::vector<std::string> &InputHistory();
 
-// Closest known command for a typo ("did you mean"); "" when nothing is close.
+// 查找最接近误拼内容的已知命令（“您是否想输入”）；没有接近项时返回空字符串。
 std::string SuggestCommand(const std::string &Name) {
   if (Name.size() < 3 || Name.size() > 24)
     return {};
@@ -858,7 +892,7 @@ std::string SuggestCommand(const std::string &Name) {
 // ------------------------------------------------------------
 
 void ExecuteSingleLine(const std::string &Line) {
-  // A GUI logout can revoke the inherited session between commands.
+  // GUI 注销可在两条命令之间撤销继承的会话。
   if (PageRequiresAccountSession(Shell().Context) && !Account.IsLoggedIn)
     Shell().Context = -1;
   const std::string Text = TrimAscii(Line);
@@ -901,6 +935,73 @@ void ExecuteSingleLine(const std::string &Line) {
       else if (auto &Slot = EnsurePage(Index)) PrintPageHelp(*Slot);
     } else Warn(UiText("Unknown command: ", "未知命令：") + Rest);
     return;
+  }
+  if (Name == "tasks" || Name == "task-cancel" || Name == "task-export") {
+    const auto Tasks = AegisNT::OperationTasks();
+    const QString Id = Args.size() > 1 ? QString::fromStdString(Args[1]) : QString();
+    if (Name == "tasks" && Id.isEmpty()) {
+      for (const auto &Task : Tasks) {
+        const auto S = Task->Snapshot();
+        Out(QString("%1  %2  %3  %4/%5  %6").arg(S.Id, S.State, S.Title).arg(S.Completed).arg(S.Total).arg(S.CreatedUtc).toStdString());
+      }
+      Info(AegisNT::OperationLogDirectory().toStdString()); return;
+    }
+    for (const auto &Task : Tasks) {
+      const auto S = Task->Snapshot(); if (S.Id != Id) continue;
+      if (Name == "task-cancel") { Task->Cancel(); Info("Cancellation requested"); }
+      else if (Name == "task-export") {
+        if (Args.size() != 3) { Bad("task-export <id> <path>"); return; }
+        const auto ErrorText = AegisNT::ExportOperationLog(Id, QString::fromStdString(Args[2]));
+        if (!ErrorText.isEmpty()) Bad(ErrorText.toStdString()); else Info("Exported complete JSONL log");
+      } else Out(QJsonDocument(S.ToJson()).toJson(QJsonDocument::Indented).toStdString());
+      return;
+    }
+    Bad("Task ID not found"); return;
+  }
+  if (Name == "ops") {
+    const QStringList Domains{"process", "thread", "handle", "memory", "registry", "service", "network", "window", "disk", "diagnostics"};
+    const QString Domain = Args.size() > 1 ? QString::fromStdString(Args[1]) : QString();
+    if (!Domains.contains(Domain)) { Info("Domains: " + Domains.join(", ").toStdString()); return; }
+    const auto Spec = AegisNT::DescribeSystemOperation(Domain, AegisNT::ApplicationContext().ActiveLanguage.startsWith("zh"));
+    if (Args.size() < 3) {
+      for (const auto &Mode : Spec.Modes) {
+        Out((Mode.Id + " : " + Mode.Name + (Mode.Available ? QString() : " (unavailable: " + Mode.UnavailableReason + ")")).toStdString());
+        for (const auto &Field : Mode.Parameters) Out(("  " + Field.Id + "=" + Field.DefaultValue.toString() + " : " + Field.Label).toStdString());
+      }
+      return;
+    }
+    AegisNT::OperationSelection Selection; Selection.ModeId = QString::fromStdString(Args[2]);
+    for (const auto &Mode : Spec.Modes) if (Mode.Id == Selection.ModeId) {
+      for (const auto &Field : Mode.Parameters) Selection.Parameters[Field.Id] = Field.DefaultValue;
+      for (size_t I = 3; I < Args.size(); ++I) {
+        const QString Argument = QString::fromStdString(Args[I]); const int Equal = Argument.indexOf('=');
+        if (Equal < 1) { Bad("Expected key=value arguments; quote arguments containing spaces."); return; }
+        const QString Key = Argument.left(Equal), Value = Argument.mid(Equal + 1); bool Known = false;
+        for (const auto &Field : Mode.Parameters) if (Field.Id == Key) {
+          Known = true;
+          if (Field.IsBoolean) {
+            if (Value != "true" && Value != "false" && Value != "1" && Value != "0") { Bad("Boolean fields require true/false"); return; }
+            Selection.Parameters[Key] = Value == "true" || Value == "1";
+          } else Selection.Parameters[Key] = Value;
+        }
+        if (!Known) { Bad("Unknown parameter: " + Key.toStdString()); return; }
+      }
+    }
+    const QString Validation = AegisNT::ValidateOperationSelection(Spec, Selection);
+    if (!Validation.isEmpty()) { Bad(Validation.toStdString()); return; }
+    const auto Task = AegisNT::SubmitOperation(Domain + " / " + Selection.ModeId, [Domain, Selection](AegisNT::OperationTask &Work) {
+      AegisNT::ExecuteSystemOperation(Domain, Selection, Work);
+    });
+    Info("Task: " + Task->Snapshot().Id.toStdString()); return;
+  }
+  if (Name == "file-recovery") {
+    Out(QJsonDocument(AegisNT::FileRecoveryRecords()).toJson(QJsonDocument::Indented).toStdString()); return;
+  }
+  if (Name == "file-restore") {
+    if (Args.size() != 2) { Bad("file-restore <manifest-path>"); return; }
+    const auto Manifest = QString::fromStdString(Args[1]);
+    const auto Task = AegisNT::SubmitOperation("File restore", [Manifest](AegisNT::OperationTask &Work) { AegisNT::FileOperations().Restore(Manifest, Work); });
+    Info("Task: " + Task->Snapshot().Id.toStdString()); return;
   }
   if (Name == "cd" && RunPageCommand(Text, Args))
     return;
@@ -981,11 +1082,11 @@ void ExecuteSingleLine(const std::string &Line) {
     return;
   }
   if (Name == "clear") {
-    ClearConsoleScreen(); // Viewport only; scrollback stays selectable.
+    ClearConsoleScreen(); // 仅清空视口；滚动历史仍可选择。
     return;
   }
   if (Name == "cls") {
-    ClearConsoleBuffer(); // Explicit full wipe including scrollback.
+    ClearConsoleBuffer(); // 显式清空全部内容，包括滚动历史。
     return;
   }
   if (Name == "history") {
@@ -1023,8 +1124,8 @@ void ExecuteSingleLine(const std::string &Line) {
   }
   if (RunPageCommand(Text, Args))
     return;
-  // Single-key page turns inside a page ("n"ext / "p"revious); page commands
-  // above win if a page ever registers those names.
+  // 页面内单键翻页（n 表示下一页，p 表示上一页）；如果页面注册了
+  // 同名命令，则以上页面命令优先。
   if (Shell().Context >= 0 && Rest.empty() && (Name == "n" || Name == "p")) {
     if (!Shell().DisplayValid || !Shell().View.Valid) {
       Bad(UiText("No table snapshot. Use a page and show first.",
@@ -1035,8 +1136,8 @@ void ExecuteSingleLine(const std::string &Line) {
     return;
   }
   if (Shell().Context < 0) {
-    // Root prompt: a bare page name ("File", "kernel research") enters the
-    // page directly; pages are tried after every builtin and page command.
+    // 根提示符中，直接输入页面名称（"File"、"kernel research"）即可进入
+    // 页面；页面名称在所有内置命令和页面命令之后匹配。
     if (ResolvePageIndex(Text) >= 0) {
       RunUse(Text);
       return;
@@ -1066,7 +1167,7 @@ void ExecuteLineImpl(const std::string &Line) {
     Bad(UiText("Pipe source: show, ls/list/dir, pages, detail, help, search, pwd, version, whoami.",
                "管道来源支持：show、ls/list/dir、pages、detail、help、search、pwd、version、whoami。")); return;
   }
-  // Validate the entire pipeline before running even the first page command.
+  // 运行第一条页面命令之前，先验证整条管道。
   std::vector<std::string> Queries;
   bool CopyStage = false;
   for (size_t I = 1; I < Parts.size(); ++I) {
@@ -1102,8 +1203,8 @@ void ExecuteLineImpl(const std::string &Line) {
   const bool TableRows = State.LastOutputWasTable && State.View.Valid &&
       (Name == "show" || Name == "ls" || Name == "list" || Name == "dir");
   if (CopyStage) {
-    // Copy the pipeline result instead of printing it: the full output without
-    // a filter, otherwise one original line per match (no row numbers).
+    // 复制管道结果而非打印：没有筛选条件时复制完整输出，
+    // 否则每个匹配项保留一条原始行（不含行号）。
     std::string Payload;
     if (Queries.empty()) {
       Payload = TerminalPlain(Captured);
@@ -1135,9 +1236,9 @@ void ExecuteLineImpl(const std::string &Line) {
 // 输入线程与提示协议
 // ------------------------------------------------------------
 
-// The input worker never touches Qt pages or account state. The main thread
-// publishes a prompt/completion snapshot after each command. Commands are
-// queued (not BlockingQueuedConnection), so quitting cannot strand a worker.
+// 输入工作线程绝不访问 Qt 页面或账户状态。主线程在每条命令后
+// 发布提示符/补全快照。命令采用队列方式投递
+// （不使用 BlockingQueuedConnection），因此退出时不会使工作线程阻塞。
 struct ConsoleReaderState {
   std::mutex Mutex;
   std::condition_variable Changed;
@@ -1148,7 +1249,7 @@ struct ConsoleReaderState {
   TerminalPromptContext Prompt;
   std::vector<std::string> Completions;
   std::vector<std::string>
-      History; // Memory-only; commands, never form/password input.
+      History; // 仅存于内存；只记录命令，绝不记录表单/密码输入。
   std::thread Thread;
 };
 
@@ -1179,7 +1280,7 @@ void UpdateConsolePrompt() {
       Completions.emplace_back(Entry.Name);
       Completions.emplace_back(std::string("help ") + Entry.Name);
     }
-  for (const auto &Page : AegisNT::PageDefinitions()) {
+  for (const auto &Page : AegisNT::ConsolePageDefinitions()) {
     Completions.emplace_back(std::string("use ") + Page.Title);
     Completions.emplace_back(std::string("help ") + Page.Title);
   }
@@ -1274,7 +1375,7 @@ void InputLoop() {
 void PrintBannerLines() {
   TerminalChinese = ActiveLanguage == "zh_CN";
   WriteConsoleLine("");
-  // Host/identity row for the banner: computer · user · Windows release.
+  // 横幅中的主机/身份行：计算机 · 用户 · Windows 版本。
   const QProcessEnvironment Env = QProcessEnvironment::systemEnvironment();
   std::string HostInfo = Env.value("COMPUTERNAME").toStdString();
   const QString User = Env.value("USERNAME");
@@ -1298,7 +1399,7 @@ void PrintBannerLines() {
   WriteConsoleLine("");
 }
 
-} // namespace
+} // 命名空间
 
 // ------------------------------------------------------------
 // 提示符入口
@@ -1345,8 +1446,8 @@ bool AskLine(const std::string &Question, bool Password, std::string &Line) {
   if (!InputRunning())
     return ReadConsoleLine(Question.c_str(), !Password, Line);
 
-  // Async page callbacks may open a form while the worker is at the prompt.
-  // Transfer ownership of stdin explicitly; never let two threads read it.
+  // 工作线程正在提示符处读取时，异步页面回调可能打开表单。
+  // 应显式移交 stdin 的控制权；绝不让两个线程同时读取。
   {
     std::unique_lock<std::mutex> Lock(Reader().Mutex);
     Reader().Paused = true;
@@ -1358,8 +1459,8 @@ bool AskLine(const std::string &Question, bool Password, std::string &Line) {
       return false;
     }
   }
-  // The worker may have finished a line just as we requested interruption.
-  // Clear that stale wakeup only after it relinquishes the input handle.
+  // 请求中断时，工作线程可能刚完成一行输入。
+  // 仅在其释放输入句柄后，才清除这次过时的唤醒。
   ResetConsoleReadInterrupt();
   const bool Accepted = ReadConsoleLine(Question.c_str(), !Password, Line);
   const bool Ended = ConsoleInputEnded();
@@ -1385,6 +1486,11 @@ int RunConsoleMode(int Argc, char *Argv[]) {
   const bool SkipLogin = HasCommandLineSwitch(Argc, Argv, "--skip-login");
   const bool Integrated = HasCommandLineSwitch(Argc, Argv, "--console-child");
   QCoreApplication Application(Argc, Argv);
+  bool ConsoleAttached = false;
+  RuntimeShutdownGuard RuntimeCleanup([&] {
+    if (ConsoleAttached)
+      RestoreConsole();
+  });
   Application.setApplicationName("AegisNT");
   Application.setOrganizationName("AegisNT");
 
@@ -1397,7 +1503,7 @@ int RunConsoleMode(int Argc, char *Argv[]) {
           : "en_US";
 
   TerminalChinese = ActiveLanguage == "zh_CN";
-  Account = {}; // Persisted account state is never an authenticated session.
+  Account = {}; // 持久化的账户状态绝不等同于已认证会话。
   ParentSessionPipe Parent;
   if (Integrated && !Parent.Attach())
     return 4;
@@ -1405,6 +1511,7 @@ int RunConsoleMode(int Argc, char *Argv[]) {
   if (!AttachConsoleForConsoleOnly(
           HasCommandLineSwitch(Argc, Argv, "--reuse-console")))
     return 3;
+  ConsoleAttached = true;
 
   InitInjectLog();
   SetInjectLogSink([](const char *Data, size_t Len) {
@@ -1444,6 +1551,10 @@ int RunConsoleMode(int Argc, char *Argv[]) {
   });
 
   if (HasCommandLineSwitch(Argc, Argv, "--vmxon")) {
+    AppendConsoleOutput("[*] VT startup stage log: " +
+                        QString::fromStdWString(AegisNTDriverTrace::Path()) +
+                        "\n");
+    AegisNTDriverTrace::Record("console.vmxon.begin");
     QString LoadError;
     if (!EnsureRing0CoreLoaded(&LoadError)) {
       AppendConsoleOutput("[!] --vmxon: Ring0Core unavailable: " + LoadError +
@@ -1457,8 +1568,16 @@ int RunConsoleMode(int Argc, char *Argv[]) {
                 .arg(VtStatus.ActiveCpuCount)
                 .arg(VtStatus.CpuCount)
                 .arg(VtStatus.EptPointer, 0, 16));
+      } else {
+        AppendConsoleOutput(
+            QString("[!] --vmxon: VT/EPT enable failed (Win32 %1, "
+                    "status 0x%2, ActiveCpuCount=%3).\n")
+                .arg(static_cast<uint>(G_LastAegisCoreError))
+                .arg(static_cast<uint>(VtStatus.LastStatus), 0, 16)
+                .arg(VtStatus.ActiveCpuCount));
       }
     }
+    AegisNTDriverTrace::Record("console.vmxon.return");
   }
 
   AppendConsoleOutput("[*] AegisNT console front-end starting.\n");
@@ -1470,17 +1589,15 @@ int RunConsoleMode(int Argc, char *Argv[]) {
     Deadline.start();
     while (!Parent.Ready() && Deadline.elapsed() < 5000) {
       if (!Parent.Poll()) {
-        RestoreConsole();
         return 4;
       }
       if (!Parent.Ready())
         QThread::msleep(10);
     }
     if (!Parent.Ready()) {
-      RestoreConsole();
       return 4;
     }
-    // GUI's Skip state is also authoritative: never show a second login gate.
+    // GUI 的 Skip 状态同样具有决定权：绝不再次显示登录门禁。
     QObject::connect(&ParentTick, &QTimer::timeout, [&] {
       if (!Parent.Poll()) {
         Shell().QuitRequested = true;
@@ -1494,38 +1611,22 @@ int RunConsoleMode(int Argc, char *Argv[]) {
     Info(UiText("Guest session ready (--skip-login). Type 'login' to sign in later.", "已进入访客会话（--skip-login），可输入 login 登录。"));
   } else if (!RunConsoleLoginGate()) {
     ShutdownShell();
-    RestoreConsole();
     return 0;
   }
 
   StartShell(true);
+  // 独立控制台遵循 GUI 的自动加载配置。集成子进程使用其父进程的
+  // 驱动，绝不可自行接管所有权。
+  if (!Integrated && !ModulesScanned &&
+      (ConfigurationValue("Drivers", "AutoLoad", true).toBool() ||
+       ConfigurationValue("Modules", "AutoLoad", true).toBool()))
+    RequestRuntimeModuleScan(&Application);
   QCoreApplication::exec();
   StopShell();
   ParentTick.stop();
   Parent.PublishChanges();
   ShutdownShell();
 
-  if (ActiveConsoleProcess &&
-      ActiveConsoleProcess->state() != QProcess::NotRunning) {
-    ActiveConsoleProcess->kill();
-    ActiveConsoleProcess->waitForFinished(1000);
-  }
-  if (ModuleRunning.load() && !RunningModulePath.isEmpty()) {
-    if (auto *RunningModule = FindDllModule(RunningModulePath);
-        RunningModule && RunningModule->Handle) {
-      const auto StopModule = reinterpret_cast<void (*)()>(
-          GetProcAddress(RunningModule->Handle, "StopModule"));
-      if (StopModule)
-        StopModule();
-    }
-  }
-  UnprotectProcess(GetCurrentProcessId());
-  CleanupManagedDriversOnExit();
-  if (!ModuleRunning.load()) {
-    for (auto &Module : DllModules)
-      DestroyModuleInstance(Module);
-  }
-  RestoreConsole();
   return 0;
 }
 
@@ -1551,15 +1652,28 @@ void StartConsoleSurface() {
 void StopConsoleSurface() {
   QProcess *Process = IntegratedConsoleProcess();
   if (Process->state() != QProcess::NotRunning) {
-    // A fast off/on toggle should start a fresh process after this one exits.
+    // 快速关闭再开启时，应在此进程退出后启动新进程。
     IntegratedConsoleStopRequested() = true;
     Process->write("{\"type\":\"close\"}\n");
     const auto Pid = Process->processId();
     QTimer::singleShot(1500, Process, [Process, Pid] {
       if (Process->processId() == Pid &&
-          Process->state() != QProcess::NotRunning)
-        Process->kill();
+          Process->state() != QProcess::NotRunning) {
+        // 驱动卸载可能合理地比 UI 关闭请求耗时更久。
+        // 保持该进程存活，让常规关闭流程能够完成。
+        AppendConsoleOutput("[*] Console front-end is finishing cleanup.\n");
+      }
     });
+  }
+}
+
+void ShutdownConsoleSurface() {
+  ConsoleShuttingDown = true;
+  QProcess *Process = IntegratedConsoleHandle();
+  if (Process && Process->state() != QProcess::NotRunning) {
+    Process->write("{\"type\":\"close\"}\n");
+    Process->closeWriteChannel();
+    Process->waitForFinished(-1);
   }
 }
 
@@ -1622,7 +1736,7 @@ PageFactory PageFactoryFor(int Index) {
 }
 
 void ValidatePageRegistry() {
-  const auto &Definitions = AegisNT::PageDefinitions();
+  const auto &Definitions = AegisNT::ConsolePageDefinitions();
   for (int Index = 0; Index < static_cast<int>(Definitions.size()); ++Index) {
     PageFactory Factory = PageFactoryFor(Index);
     if (!Factory) {
@@ -1645,4 +1759,4 @@ void ValidatePageRegistry() {
   }
 }
 
-} // namespace AegisNT::Tui
+} // 命名空间 AegisNT::Tui

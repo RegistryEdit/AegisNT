@@ -1,14 +1,15 @@
-"""No-argument GUI startup regression against the isolated test app."""
+"""针对隔离测试应用的无参数 GUI 启动回归测试。"""
 import ctypes as C
 from ctypes import wintypes as W
 import json
+import os
 import subprocess
 import time
 from terminal_smoke import APP, OUT, U, prepare
 
 
 def run():
-    prepare()
+    prepare(os.environ.get("AEGISNT_TEST_LANGUAGE", "en_US"))
     startup = subprocess.STARTUPINFO()
     startup.dwFlags = subprocess.STARTF_USESHOWWINDOW
     startup.wShowWindow = 0

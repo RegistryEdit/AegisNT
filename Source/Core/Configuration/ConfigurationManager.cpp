@@ -21,22 +21,18 @@ const char *KDefaultConfigJson = R"({
     "Application": {
         "FPS": 90,
         "Height": 1000,
+        "InterfaceRenderer": "ImGui",
         "Language": "en_US",
         "Opacity": 1,
         "Title": "AegisNT",
         "Width": 1600
     },
     "Chat": {
-        "ServerIP": "127.0.0.1",
-        "ServerPort": "1145",
         "UserName": ""
     },
     "Drivers": {
         "AutoLoad": true,
         "Paths": ["./Drivers"]
-    },
-    "LicenseServer": {
-        "Address": "http://localhost:8888"
     },
     "Modules": {
         "AutoLoad": true,
@@ -51,6 +47,18 @@ const char *KDefaultConfigJson = R"({
         "Hosts": [{"Host": "127.0.0.1", "Port": "4444"}],
         "Port": "4444",
         "SelectedHost": 0
+    },
+    "Visual": {
+        "DynamicIsland": false,
+        "IslandAppearance": {
+            "Scale": 100,
+            "CompactContent": "clock",
+            "CustomText": "",
+            "ShowSeconds": false,
+            "ShowDate": true,
+            "ShowCpu": true,
+            "ShowMemory": true
+        }
     },
     "Theme": {
         "AccentColor": "#2E6CFF",
@@ -87,7 +95,7 @@ const char *KDefaultConfigJson = R"({
     }
 })";
 
-} // anonymous namespace
+} // 匿名命名空间
 
 ConfigurationManager::ConfigurationManager() {
     LoadConfiguration();
@@ -116,6 +124,14 @@ void ConfigurationManager::LoadConfiguration() {
         if (Doc.isObject()) {
             Configuration = Doc.object();
             BumpGeneration();
+            auto Application = Configuration.value("Application").toObject();
+            const QString Renderer = Application.value("InterfaceRenderer").toString();
+            if (Renderer != "Qt" && Renderer != "ImGui") {
+                Application.insert("InterfaceRenderer", "ImGui");
+                Configuration.insert("Application", Application);
+                File.close();
+                SaveConfiguration();
+            }
         } else {
             qWarning("Invalid JSON in config at offset %d: %s",
                      ParseError.offset, qPrintable(ParseError.errorString()));
@@ -123,7 +139,7 @@ void ConfigurationManager::LoadConfiguration() {
         }
     } else {
         LoadDefaults();
-        SaveConfiguration(); // Create default config file
+        SaveConfiguration(); // 创建默认配置文件
     }
 }
 
@@ -185,7 +201,7 @@ void ConfigurationManager::BumpGeneration() {
     Generation.fetch_add(1, std::memory_order_relaxed);
 }
 
-// Application settings
+// 应用程序设置
 int ConfigurationManager::FPS() const {
     return GetValue("Application", "FPS", 90).toInt();
 }
@@ -210,7 +226,7 @@ QString ConfigurationManager::AppTitle() const {
     return GetValue("Application", "Title", "AegisNT").toString();
 }
 
-// Theme settings
+// 主题设置
 QString ConfigurationManager::ThemePreset() const {
     return GetValue("Theme", "Preset", "default_blue").toString();
 }
@@ -235,7 +251,7 @@ bool ConfigurationManager::UseMonoForTechnicalFields() const {
     return GetValue("Theme", "UseMonoForTechnicalFields", true).toBool();
 }
 
-// Colors
+// 颜色
 QString ConfigurationManager::AccentColor() const {
     return GetValue("Theme", "AccentColor", "#2E6CFF").toString();
 }
@@ -260,7 +276,7 @@ QString ConfigurationManager::WarningColor() const {
     return GetValue("Theme", "WarningColor", "#D98A14").toString();
 }
 
-// Wallpaper
+// 壁纸
 int ConfigurationManager::WallpaperMode() const {
     return GetValue("Theme", "WallpaperMode", 0).toInt();
 }
@@ -277,7 +293,7 @@ int ConfigurationManager::BackgroundMaterial() const {
     return GetValue("Theme", "BackgroundMaterial", 0).toInt();
 }
 
-// Drivers and Modules
+// 驱动与模块
 bool ConfigurationManager::DriversAutoLoad() const {
     return GetValue("Drivers", "AutoLoad", true).toBool();
 }
@@ -302,23 +318,10 @@ QStringList ConfigurationManager::ModulePaths() const {
     return Result;
 }
 
-// Server settings
-QString ConfigurationManager::LicenseServerAddress() const {
-    return GetValue("LicenseServer", "Address", "http://localhost:8888").toString();
-}
-
-QString ConfigurationManager::ChatServerIP() const {
-    return GetValue("Chat", "ServerIP", "127.0.0.1").toString();
-}
-
-QString ConfigurationManager::ChatServerPort() const {
-    return GetValue("Chat", "ServerPort", "1145").toString();
-}
-
-// Global instance
+// 全局实例
 ConfigurationManager &GlobalConfiguration() {
     static ConfigurationManager Instance;
     return Instance;
 }
 
-} // namespace AegisNT
+} // 命名空间 AegisNT

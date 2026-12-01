@@ -1,13 +1,13 @@
-// ============================================================
-// 页面注册表定义：24 个页面（英文标题/副标题，运行时按
+﻿// ============================================================
+// 页面注册表定义（英文标题/副标题，运行时按
 // ActiveLanguage 经TranslateObject 翻译为中文）。
 // ============================================================
 #include "PageRegistry.h"
 
 namespace AegisNT {
 
-const std::array<PageDefinition, 25> &PageDefinitions() {
-  static constexpr std::array<PageDefinition, 25> Pages{{
+const std::array<PageDefinition, KVisualPageIndex + 1> &PageDefinitions() {
+  static constexpr std::array<PageDefinition, KVisualPageIndex + 1> Pages{{
       {"Information",
        "Application overview, environment status, and system information.",
        Fluent::IconType::INFO},
@@ -62,8 +62,14 @@ const std::array<PageDefinition, 25> &PageDefinitions() {
        Fluent::IconType::PEOPLE},
       {"HotKeys", "Enumerate system-wide registered global hotkeys.",
        Fluent::IconType::EXPRESSIVE_INPUT_ENTRY},
+      {"Kernel diagnostics", "Thread stacks, VAD trees, I/O latency, and IPC relationships.", Fluent::IconType::SEARCH},
+      {"Visual", "Desktop overlays and visual effects.", Fluent::IconType::PALETTE},
   }};
   return Pages;
 }
 
-} // namespace AegisNT
+std::span<const PageDefinition> ConsolePageDefinitions() {
+  return std::span(PageDefinitions()).first<KVisualPageIndex>();
+}
+
+} // 命名空间 AegisNT

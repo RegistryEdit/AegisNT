@@ -49,7 +49,7 @@ Result<QVector<Model>> InvalidList(const char *Message) {
     return InvalidData<QVector<Model>>(Message);
 }
 
-} // namespace
+} // 命名空间
 
 Result<QVector<ProcessInfo>> ParseProcesses(const void *RawBuffer, size_t Bytes) {
     constexpr size_t HeaderBytes = offsetof(PROCESS_ENUM_OUTPUT, Entries);
@@ -175,9 +175,9 @@ Result<QVector<DriverInfo>> ParseDrivers(const void *RawBuffer, size_t Bytes) {
 }
 
 Result<QVector<WindowInfo>> ParseKernelWindows(const void *RawBuffer, size_t Bytes) {
-    // EnumerateWindowsKernel currently emits the count followed immediately by
-    // entries (4-byte header); don't use sizeof(KERNEL_WINDOW_ENUM_OUTPUT), whose
-    // naturally aligned Entries member starts at byte 8 on x64.
+    // EnumerateWindowsKernel 当前输出计数后立即跟随条目
+    // （头部为 4 字节）；不要使用 sizeof(KERNEL_WINDOW_ENUM_OUTPUT)，该结构中
+    // 自然对齐的 Entries 成员在 x64 上从第 8 字节处开始。
     constexpr size_t HeaderBytes = sizeof(ULONG);
     if (RawBuffer == nullptr || Bytes < HeaderBytes)
         return InvalidList<WindowInfo>("Truncated window enumeration header");
@@ -256,4 +256,4 @@ Result<QVector<CallbackInfo>> ParseCallbacks(const void *RawBuffer, size_t Bytes
     return Result<QVector<CallbackInfo>>::Ok(Items);
 }
 
-} // namespace AegisNT::DriverServiceEnum
+} // 命名空间 AegisNT::DriverServiceEnum

@@ -29,4 +29,4 @@ inline void ApplyWindowOpacity(GLFWwindow *Window, double Opacity) {
   SetLayeredWindowAttributes(Hwnd, 0, Alpha, LWA_ALPHA);
 }
 
-} // namespace Platform
+} // 命名空间 Platform

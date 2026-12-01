@@ -2,8 +2,24 @@
 // 账号页：登录状态/注册/改密/用户类型管理，
 // 会话与凭证逻辑见 Source/Core/Auth/AuthHelpers.inc。
 // ============================================================
+static void OpenAccountPortal(QWidget *Parent, bool Admin = false) {
+  if (Admin && (!Account.IsLoggedIn || Account.UserType != 1))
+    return;
+  QUrl Url(AuthServerAddress(), QUrl::StrictMode);
+  if (Url.isValid() && !Url.host().isEmpty() &&
+      (Url.scheme() == "http" || Url.scheme() == "https")) {
+    Url = Url.adjusted(QUrl::RemoveUserInfo | QUrl::RemoveQuery | QUrl::RemoveFragment |
+                       QUrl::StripTrailingSlash);
+    Url.setPath(Url.path() + (Admin ? "/admin" : "/account"));
+    if (QDesktopServices::openUrl(Url))
+      return;
+  }
+  ShowErrorNotice(Parent, TranslateText("Account"), TranslateText("Could not open the account website."));
+}
+
 QWidget *CreateAccountPage() {
   auto *Page = new AegisNT::PageBase(nullptr);
+  Page->setObjectName("AccountContent");
   auto *Layout = Page->GetMainLayout();
   ConfigurePageLayout(Layout, 8);
 
@@ -22,9 +38,13 @@ QWidget *CreateAccountPage() {
   auto *StatusTitle =
       MakeLabel("Login Status", 14, KAccent, QFont::DemiBold);
   auto *LogoutButton = MakeButton("Logout");
+  auto *PortalButton = MakeButton("Account center");
+  auto *AdminButton = MakeButton("Manage users and license keys");
   LogoutButton->setEnabled(false);
   StatusHeaderLayout->addWidget(StatusTitle);
   StatusHeaderLayout->addStretch();
+  StatusHeaderLayout->addWidget(PortalButton);
+  StatusHeaderLayout->addWidget(AdminButton);
   StatusHeaderLayout->addWidget(LogoutButton);
   StatusLayout->addLayout(StatusHeaderLayout);
 
@@ -36,9 +56,13 @@ QWidget *CreateAccountPage() {
   StatusLayout->addWidget(StatusLabel);
   StatusLayout->addWidget(UserNameLabel);
   StatusLayout->addWidget(UserTypeLabel);
+  auto *Edition = MakeLabel("", 11, KTextMuted);
+  StatusLayout->addWidget(Edition);
   StatusLayout->addWidget(LastLoginLabel);
 
   Layout->addLayout(StatusLayout);
+  QObject::connect(PortalButton, &QPushButton::clicked, Page, [Page] { OpenAccountPortal(Page); });
+  QObject::connect(AdminButton, &QPushButton::clicked, Page, [Page] { OpenAccountPortal(Page, true); });
 
   // 更新状态 UI 的函数
 
@@ -48,6 +72,7 @@ const auto UpdateStatusUI = [=](bool IsLoggedIn, const QString &Username,
       return ActiveLanguage == "zh_CN" ? TranslateText(Text) : Text;
     };
 
+    Edition->setText(IsLoggedIn ? TranslateText(Account.Premium ? "Premium edition" : "Standard edition") : QString());
     if (IsLoggedIn) {
       StatusLabel->setText(LocalizedStatusText("● Logged In"));
       StatusLabel->setStyleSheet("color: #10B981; font-weight: 600;");
@@ -81,23 +106,24 @@ const auto UpdateStatusUI = [=](bool IsLoggedIn, const QString &Username,
     }
   };
 
-  // 登录已移至启动时的 Login Dialog(以及登出后的重新弹出)。
-
-  const auto RefreshUserType = [=]() {
+  auto RefreshGeneration = std::make_shared<quint64>(0);
+  const auto RefreshUserType = [=](bool UserRequested = false) {
     if (!Account.IsLoggedIn)
       return;
     const QString Token = Account.Token;
     if (Token.isEmpty())
       return;
+    const auto Generation = ++*RefreshGeneration;
 
     QNetworkRequest Request(QUrl(KServerAddress + "/QueryUserType"));
     Request.setRawHeader("Authorization", ("Bearer " + Token).toUtf8());
     Request.setTransferTimeout(4000);
     QNetworkReply *Reply = NetworkManager->get(Request);
     QObject::connect(Reply, &QNetworkReply::finished, Page, [=]() {
-      const bool SameLoginSession =
-          Account.IsLoggedIn && Account.Token == Token;
-      if (SameLoginSession && Reply->error() == QNetworkReply::NoError) {
+      Reply->deleteLater();
+      if (Generation != *RefreshGeneration || !Account.IsLoggedIn || Account.Token != Token)
+        return;
+      if (Reply->error() == QNetworkReply::NoError) {
         const QJsonObject Response =
             QJsonDocument::fromJson(Reply->readAll()).object();
         if (Response["success"].toBool()) {
@@ -118,53 +144,121 @@ const auto UpdateStatusUI = [=](bool IsLoggedIn, const QString &Username,
             Account.UserName = Username;
             Account.Title = Title;
             Account.UserType = UserType;
+            Account.Premium = Data.value("Edition").toString() == "premium";
             AegisNT::NotifyAccountSessionChanged();
             UpdateStatusUI(true, Username, UserType);
+            return;
           }
         }
       }
-      Reply->deleteLater();
+      if (UserRequested)
+        ShowErrorNotice(Page, "Account", Reply->error() == QNetworkReply::NoError
+                            ? TranslateText("Could not refresh the account.")
+                            : Reply->errorString());
     });
   };
 
   // 登录/登出会话逻辑已提取至 Source/Core/Auth/AuthHelpers.inc,由启动登录
   // 流程(LoginDialog)与 AccountSessionListeners 驱动页面状态刷新。
 
-  // 退出登录:清空会话后立即弹出 Login Dialog(不再走静默自动登录,
-  // 否则保存的凭证会让这次登出毫无效果);用户关闭登录框则退出程序。
-  const auto HandleLogoutClicked = [=]() {
-    HandleLogout();
-    if (!RunLoginFlow(Page, {}, /*AllowAutoLogin=*/false)) {
-      QCoreApplication::quit();
-    }
-  };
+  QObject::connect(LogoutButton, &QPushButton::clicked, Page, [] { HandleLogout(); });
 
-  QObject::connect(LogoutButton, &QPushButton::clicked, Page,
-                   HandleLogoutClicked);
+  auto *MembershipCard = new SimpleCardWidget;
+  MembershipCard->setObjectName("AccountMembershipCard");
+  auto *MembershipLayout = new QVBoxLayout(MembershipCard);
+  MembershipLayout->setContentsMargins(16, 16, 16, 16);
+  MembershipLayout->setSpacing(12);
+  MembershipLayout->addWidget(MakeLabel("Membership", 14, KAccent, QFont::DemiBold));
+  auto *MembershipHint = MakeLabel("Redeem a license key for this account.", 11, KTextMuted);
+  MembershipHint->setWordWrap(true);
+  MembershipLayout->addWidget(MembershipHint);
+  auto *KeyRow = new QHBoxLayout;
+  auto *Key = new PasswordLineEdit;
+  Key->setObjectName("AccountLicenseKey");
+  Key->setAccessibleName(TranslateText("License key"));
+  Key->setPlaceholderText(TranslateText("License key"));
+  Key->setMaxLength(54);
+  auto *Redeem = MakeButton("Redeem license", true);
+  Redeem->setObjectName("AccountRedeemLicense");
+  auto *RefreshEdition = MakeButton("Refresh");
+  RefreshEdition->setObjectName("AccountRefreshMembership");
+  KeyRow->addWidget(Key, 1);
+  KeyRow->addWidget(Redeem);
+  KeyRow->addWidget(RefreshEdition);
+  MembershipLayout->addLayout(KeyRow);
+  Layout->addWidget(MembershipCard);
+  const auto Redeeming = std::make_shared<bool>(false);
+  auto SyncRedeem = [=] {
+    Redeem->setEnabled(Key->isEnabled() && Account.IsLoggedIn && !Key->text().trimmed().isEmpty());
+  };
+  QObject::connect(Key, &QLineEdit::textChanged, Page, SyncRedeem);
+  QObject::connect(Key, &QLineEdit::returnPressed, Redeem, &QPushButton::click);
 
   // 会话状态刷新：状态标签、Logout 可用性与管理员面板都由当前会话决定。
   // 页面是按需懒加载的，多数情况下创建时登录早已完成且不会再有会话通知，
   // 因此初始化时也要主动执行一次，否则 Logout 会一直停在创建时的禁用态。
   const QPointer<QWidget> StatusPageGuard(Page);
-  auto LastListenerUser = std::make_shared<QString>();
+  auto LastSessionToken = std::make_shared<QString>();
   const auto RefreshSessionState = [=]() -> bool {
     if (!StatusPageGuard)
       return false;
     UpdateStatusUI(Account.IsLoggedIn, Account.UserName, Account.UserType);
     LogoutButton->setEnabled(Account.IsLoggedIn);
-    // 会话用户变化时(登录/重新登录)向服务器核对最新的用户类型与 Title;
-    // 以用户名去重,避免 RefreshUserType 内部再次通知造成循环刷新。
-    if (Account.IsLoggedIn && !Account.Token.isEmpty() &&
-        *LastListenerUser != Account.UserName) {
-      *LastListenerUser = Account.UserName;
+    AdminButton->setVisible(Account.IsLoggedIn && Account.UserType == 1);
+    MembershipCard->setVisible(Account.IsLoggedIn);
+    if (*LastSessionToken != Account.Token) {
+      *LastSessionToken = Account.Token;
+      *Redeeming = false;
+      Key->clear();
       RefreshUserType();
     }
-    if (!Account.IsLoggedIn)
-      LastListenerUser->clear();
+    Key->setEnabled(Account.IsLoggedIn && !*Redeeming);
+    RefreshEdition->setEnabled(Account.IsLoggedIn && !*Redeeming);
+    SyncRedeem();
     return true;
   };
   AegisNT::ApplicationContext().AccountSessionListeners.push_back(
       RefreshSessionState);
+
+  QObject::connect(RefreshEdition, &QPushButton::clicked, Page, [=] { RefreshUserType(true); });
+  QObject::connect(Redeem, &QPushButton::clicked, Page, [=] {
+    const QString Card = Key->text().trimmed();
+    const QString Token = Account.Token;
+    if (Card.isEmpty() || !Account.IsLoggedIn || Token.isEmpty()) return;
+    QNetworkRequest Request(QUrl(KServerAddress + "/RedeemLicense"));
+    Request.setRawHeader("Authorization", ("Bearer " + Token).toUtf8());
+    Request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+    Request.setTransferTimeout(6000);
+    *Redeeming = true;
+    Key->setEnabled(false);
+    RefreshEdition->setEnabled(false);
+    SyncRedeem();
+    QNetworkReply *Reply = NetworkManager->post(Request, QJsonDocument(QJsonObject{{"CardKey", Card}}).toJson(QJsonDocument::Compact));
+    QObject::connect(Reply, &QNetworkReply::finished, Page, [=] {
+      const QJsonObject Result = QJsonDocument::fromJson(Reply->readAll()).object();
+      const QString Error = Reply->errorString();
+      const bool NetworkFailed = Reply->error() != QNetworkReply::NoError;
+      Reply->deleteLater();
+      if (!Account.IsLoggedIn || Account.Token != Token) return;
+      *Redeeming = false;
+      Key->setEnabled(true);
+      RefreshEdition->setEnabled(true);
+      SyncRedeem();
+      if (NetworkFailed || !Result.value("success").toBool()) {
+        ShowErrorNotice(Page, "Account", Result.value("message").toString(Error));
+        return;
+      }
+      if (Result.value("data").toObject().value("Edition").toString() != "premium") {
+        ShowErrorNotice(Page, "Account", TranslateText("The server did not confirm the license redemption."));
+        return;
+      }
+      Key->clear();
+      Account.Premium = true;
+      AegisNT::NotifyAccountSessionChanged();
+      RefreshUserType();
+      ShowSuccessNotice(Page, "Account", TranslateText("License redeemed successfully."));
+    });
+  });
 
   // ========== 注册区 ==========
   auto *RegisterLayout = new QVBoxLayout;
@@ -208,7 +302,7 @@ const auto UpdateStatusUI = [=](bool IsLoggedIn, const QString &Username,
     RegisterErrorLabel->setText("Error: " + Message);
     RegisterErrorLabel->setStyleSheet("color: #EF4444;");
     RegisterErrorLabel->setVisible(true);
-    QTimer::singleShot(5000, [RegisterErrorLabel]() {
+    QTimer::singleShot(5000, Page, [RegisterErrorLabel]() {
       RegisterErrorLabel->setVisible(false);
     });
   };
@@ -228,6 +322,7 @@ const auto UpdateStatusUI = [=](bool IsLoggedIn, const QString &Username,
     }
 
     QNetworkRequest Request(QUrl(KServerAddress + "/Register"));
+    Request.setTransferTimeout(10000);
     Request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
 
     QJsonObject Json;
@@ -321,7 +416,7 @@ const auto UpdateStatusUI = [=](bool IsLoggedIn, const QString &Username,
     CPErrorLabel->setText("Error: " + Message);
     CPErrorLabel->setStyleSheet("color: #EF4444;");
     CPErrorLabel->setVisible(true);
-    QTimer::singleShot(5000,
+    QTimer::singleShot(5000, Page,
                        [CPErrorLabel]() { CPErrorLabel->setVisible(false); });
   };
 
@@ -341,12 +436,13 @@ const auto UpdateStatusUI = [=](bool IsLoggedIn, const QString &Username,
     }
 
     QNetworkRequest Request(QUrl(KServerAddress + "/ChangePassword"));
+    Request.setTransferTimeout(10000);
     Request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
 
     QJsonObject Json;
     Json["UserName"] = Username;
-    Json["OldPassword"] = Sha256Hex(OldPassword);  // Send SHA-256 hash
-    Json["NewPassword"] = Sha256Hex(NewPassword);  // Send SHA-256 hash
+    Json["OldPassword"] = Sha256Hex(OldPassword);  // 发送 SHA-256 哈希
+    Json["NewPassword"] = Sha256Hex(NewPassword);  // 发送 SHA-256 哈希
 
     QByteArray Data = QJsonDocument(Json).toJson();
 
@@ -465,7 +561,7 @@ QString CurrentUser =
     CUTErrorLabel->setText("Error: " + Message);
     CUTErrorLabel->setStyleSheet("color: #EF4444;");
     CUTErrorLabel->setVisible(true);
-    QTimer::singleShot(5000, [CUTErrorLabel]() {
+    QTimer::singleShot(5000, Page, [CUTErrorLabel]() {
       CUTErrorLabel->setVisible(false);
     });
   };
@@ -483,11 +579,12 @@ QString CurrentUser =
     }
 
     QNetworkRequest Request(QUrl(KServerAddress + "/ChangeUserType"));
+    Request.setTransferTimeout(10000);
     Request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
 
     QJsonObject Json;
     Json["AdminName"] = AdminName;
-    Json["AdminPassword"] = Sha256Hex(AdminPassword);  // Send SHA-256 hash
+    Json["AdminPassword"] = Sha256Hex(AdminPassword);  // 发送 SHA-256 哈希
     Json["TargetUserName"] = TargetUser;
     Json["NewUserType"] = NewUserType;
     Json["Title"] = NewUserTitleEdit->text().trimmed();

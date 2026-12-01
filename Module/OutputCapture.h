@@ -11,6 +11,7 @@
 #include <windows.h>
 
 #include <chrono>
+#include <clocale>
 #include <cstdio>
 #include <functional>
 #include <iostream>
@@ -210,7 +211,7 @@ inline std::string CaptureOutputStreaming(
   }
 
   int WriteFd = _open_osfhandle(reinterpret_cast<intptr_t>(WritePipe),
-                                _O_U8TEXT);
+                                _O_TEXT);
   if (WriteFd == -1) {
     _close(OldStdoutFd);
     _close(OldStderrFd);
@@ -240,10 +241,27 @@ inline std::string CaptureOutputStreaming(
   setvbuf(stderr, nullptr, _IONBF, 0);
   std::cout.setf(std::ios::unitbuf);
   std::cerr.setf(std::ios::unitbuf);
-  // dup2 可能保留旧 fd 的文本模式，这里显式固定为 UTF-8，
-  // 让模块内的 wprintf（宽字符）输出 UTF-8 而非 UTF-16LE。
-  _setmode(_fileno(stdout), _O_U8TEXT);
-  _setmode(_fileno(stderr), _O_U8TEXT);
+  // 仅 Unicode 的 CRT 模式会以 invalid-argument 快速失败拒绝 printf/std::cout。
+  // 文本模式接受窄字符输出；作用域化的 UTF-8 locale 还能在不改变调用方的
+  // 数字 / ctype 设置的前提下转换 wprintf。
+  _setmode(_fileno(stdout), _O_TEXT);
+  _setmode(_fileno(stderr), _O_TEXT);
+  struct CaptureLocaleGuard {
+    int PreviousThreadMode = _configthreadlocale(_ENABLE_PER_THREAD_LOCALE);
+    std::string PreviousCtype;
+
+    CaptureLocaleGuard() {
+      if (const char *Locale = std::setlocale(LC_CTYPE, nullptr))
+        PreviousCtype = Locale;
+      std::setlocale(LC_CTYPE, ".UTF8");
+    }
+    ~CaptureLocaleGuard() {
+      if (!PreviousCtype.empty())
+        std::setlocale(LC_CTYPE, PreviousCtype.c_str());
+      if (PreviousThreadMode != -1)
+        _configthreadlocale(PreviousThreadMode);
+    }
+  } Locale;
 
   OutputNormalizer Normalizer;
   std::ostringstream FullOutput;
@@ -296,4 +314,4 @@ inline std::string CaptureOutput(const std::function<void()> &Func) {
   return CaptureOutputStreaming(Func, {});
 }
 
-} // namespace Module
+} // 命名空间 Module

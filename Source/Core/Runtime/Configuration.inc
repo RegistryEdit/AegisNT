@@ -6,6 +6,8 @@
 // 主题：预置配色、壁纸、背景材质（Backdrop）的解析与样式表生成。
 // 语言：中英文运行时切换，按 key 对照 zh_CN.json 翻译。
 // ============================================================
+bool SaveConfiguration();
+
 void LoadConfiguration() {
   // 从磁盘加载配置；文件不存在时回落到内嵌的默认 JSON。
   const QString Path = ConfigurationPath();
@@ -19,9 +21,17 @@ void LoadConfiguration() {
     QJsonParseError ParseError;
     const QJsonDocument Document =
         QJsonDocument::fromJson(File.readAll(), &ParseError);
-    if (Document.isObject())
+    if (Document.isObject()) {
       Configuration = Document.object();
-    else
+      auto Application = Configuration.value("Application").toObject();
+      const QString Renderer = Application.value("InterfaceRenderer").toString();
+      if (Renderer != "Qt" && Renderer != "ImGui") {
+        Application.insert("InterfaceRenderer", "ImGui");
+        Configuration.insert("Application", Application);
+        File.close();
+        SaveConfiguration();
+      }
+    } else
       AppendConsoleOutput(
           QString("[!] Configuration: Invalid JSON in %1 at offset %2: %3\n")
               .arg(Path)
@@ -33,14 +43,13 @@ void LoadConfiguration() {
     "Application": {
         "FPS": 90,
         "Height": 1000,
+        "InterfaceRenderer": "ImGui",
         "Language": "en_US",
         "Opacity": 1,
         "Title": "AegisNT",
         "Width": 1600
     },
     "Chat": {
-        "ServerIP": "127.0.0.1",
-        "ServerPort": "1145",
         "UserName": ""
     },
     "Drivers": {
@@ -48,9 +57,6 @@ void LoadConfiguration() {
         "Paths": [
             "./Drivers"
         ]
-    },
-    "LicenseServer": {
-        "Address": "http://localhost:8888"
     },
     "Modules": {
         "AutoLoad": true,
@@ -72,6 +78,18 @@ void LoadConfiguration() {
         ],
         "Port": "4444",
         "SelectedHost": 0
+    },
+    "Visual": {
+        "DynamicIsland": false,
+        "IslandAppearance": {
+            "Scale": 100,
+            "CompactContent": "clock",
+            "CustomText": "",
+            "ShowSeconds": false,
+            "ShowDate": true,
+            "ShowCpu": true,
+            "ShowMemory": true
+        }
     },
     "Theme": {
         "AccentColor": "#2E6CFF",
@@ -123,7 +141,7 @@ void LoadConfiguration() {
     Configuration = DefaultDocument.object();
 }
 
-// 主题/配置代数计数：paint 路径（仪表盘、壁纸）用代数判断是否需要
+// 主题/配置代数计数：绘制路径（仪表盘、壁纸）用代数判断是否需要
 // 重新读配置，避免每帧走 QJson 查找。任何配置写入都会递增。
 std::atomic<int> G_ConfigurationGeneration{0};
 void BumpConfigurationGeneration() {
@@ -135,8 +153,8 @@ int CurrentConfigurationGeneration() {
   return G_ConfigurationGeneration.load(std::memory_order_relaxed);
 }
 
-void SaveConfiguration() {
-  // 原子落盘：QSaveFile 先写临时文件再 commit，
+bool SaveConfiguration() {
+  // 原子落盘：QSaveFile 先写临时文件再提交，
   // 同时递增配置代数使绘制缓存失效。
   BumpConfigurationGeneration();
   QDir().mkpath(QFileInfo(ConfigurationPath()).absolutePath());
@@ -144,13 +162,16 @@ void SaveConfiguration() {
   if (!File.open(QIODevice::WriteOnly)) {
     AppendConsoleOutput("[!] Configuration: Failed to save " +
                         ConfigurationPath() + ": " + File.errorString() + "\n");
-    return;
+    return false;
   }
   const QByteArray Bytes =
       QJsonDocument(Configuration).toJson(QJsonDocument::Indented);
-  if (File.write(Bytes) != Bytes.size() || !File.commit())
+  if (File.write(Bytes) != Bytes.size() || !File.commit()) {
     AppendConsoleOutput("[!] Configuration: Failed to save " +
                         ConfigurationPath() + ": " + File.errorString() + "\n");
+    return false;
+  }
+  return true;
 }
 
 QJsonValue ConfigurationValue(const QString &Section, const QString &Key,
@@ -1159,6 +1180,23 @@ QString ApplicationStyleSheet(int MaterialOverride) {
         }
         QMenu::item { padding: {{MENU_PADDING}}px 24px; }
         QMenu::item:selected { background: {{ACCENT}}; color: {{SELECTION_TEXT}}; }
+        QMenu#ConsoleOutputMenu {
+            padding: 4px;
+            background: {{CONSOLE_MENU_SURFACE}};
+        }
+        QMenu#ConsoleOutputMenu::item {
+            padding: {{MENU_PADDING}}px 12px {{MENU_PADDING}}px 16px;
+            border-radius: 4px;
+        }
+        QMenu#ConsoleOutputMenu::icon {
+            subcontrol-origin: padding;
+            left: 7px;
+        }
+        QMenu#ConsoleOutputMenu::item:selected:enabled {
+            background: {{HOVER_SURFACE}};
+            color: {{TEXT}};
+        }
+        QMenu#ConsoleOutputMenu::item:disabled { color: {{MUTED_TEXT}}; }
         QPushButton {
             border-radius: {{SMALL_RADIUS}}px;
             border: 1px solid {{BORDER}};
@@ -1185,6 +1223,7 @@ QString ApplicationStyleSheet(int MaterialOverride) {
       {QStringLiteral("{{BORDER}}"), CssColor(Border)},
       {QStringLiteral("{{CARD_RADIUS}}"), QString::number(CornerRadius)},
       {QStringLiteral("{{POPUP_SURFACE}}"), CssColor(PopupSurface)},
+      {QStringLiteral("{{CONSOLE_MENU_SURFACE}}"), PopupSurface.name()},
       {QStringLiteral("{{SMALL_RADIUS}}"),
        QString::number(std::max(4, CornerRadius - 2))},
       {QStringLiteral("{{HOVER_SURFACE}}"), CssColor(HoverOverlay)},
@@ -1454,8 +1493,7 @@ void ApplyConfiguredAppearance(QWidget *Window) {
       else if (Role == "Muted")
         Label->setTextColor(MutedTextColor(), MutedTextColor());
       else if (Role == "Accent")
-        Label->setTextColor(ConfiguredColor("AccentColor", KAccent),
-                            ConfiguredColor("AccentColor", KAccent));
+        Label->setTextColor(PaletteColors.Accent, PaletteColors.Accent);
       const int BasePixelSize = Label->property("ThemeBasePixelSize").toInt();
       if (BasePixelSize > 0) {
         QFont Font = Label->font();
@@ -1514,7 +1552,7 @@ QString ResolveRuntimePath(const QString &Path) {
   const QFileInfo Info(Path);
   return QDir::cleanPath(Info.isAbsolute()
                              ? Info.absoluteFilePath()
-                             : QDir(QCoreApplication::applicationDirPath())
+                             : QDir(AegisRuntimeDirPath())
                                    .absoluteFilePath(Path));
 }
 
@@ -1529,10 +1567,10 @@ std::string Utf8Bytes(const QString &Text) {
 
 QString TranslationPath(const QString &FileName) {
   const QString InstalledPath =
-      QCoreApplication::applicationDirPath() + "/Data/" + FileName;
+      AegisRuntimeDirPath() + "/Data/" + FileName;
   if (QFileInfo::exists(InstalledPath))
     return InstalledPath;
-  return QDir(QCoreApplication::applicationDirPath())
+  return QDir(AegisRuntimeDirPath())
       .absoluteFilePath("../Data/" + FileName);
 }
 
@@ -1622,7 +1660,7 @@ QString DecodeConsoleProcessOutput(const QByteArray &Bytes) {
 
 // 返回 Bytes 末尾因管道切块而被打断的 UTF-8 序列字节数（0..3）。
 // 仅当最后一段是"以合法首字节开头、续字节不足"时才视为需要跨块携带，
-// 避免把 GBK/其他编码的尾字节误吞进 carry 导致输出滞留。
+// 避免把 GBK/其他编码的尾字节误吞进跨块暂存区导致输出滞留。
 int IncompleteUtf8TailLength(const QByteArray &Bytes) {
   const int Size = Bytes.size();
   if (Size == 0)

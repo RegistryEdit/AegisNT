@@ -1,6 +1,6 @@
 // ============================================================
 // 控制台通用控件实现：表格文本渲染、同步对话框、剪贴板、格式化工具。
-// （unity 包含进 AegisNT.cpp，全局作用域）
+// （合并编译包含进 AegisNT.cpp，全局作用域）
 // ============================================================
 
 #include "TuiWidgets.h"
@@ -55,7 +55,7 @@ bool StartsWithCi(const std::string &Text, const std::string &Prefix) {
 
 namespace {
 
-// Console display cells (CJK, surrogate pairs and combining marks included).
+// 控制台显示单元（包含中日韩字符、代理项对和组合标记）。
 int GlyphCount(const std::string &Text) { return TerminalWidth(Text); }
 
 // 按 codepoint 切分，保证多字节字符不被截断。
@@ -96,7 +96,7 @@ int ConsoleColumns() {
   return 80;
 }
 
-} // namespace
+} // 命名空间
 
 std::vector<std::string> WrapText(const std::string &Text, int Width,
                                   const std::string &Indent) {
@@ -289,7 +289,7 @@ std::string RenderTableRows(const TuiTable &Table, int Begin, int Count,
   const auto Sum = [](const std::vector<int> &V) {
     int Total = 0; for (int N : V) Total += N; return Total;
   };
-  // "  │ " prefix and " │" suffix cost 4 more cells than the unframed layout.
+  // "  │ " 前缀和 " │" 后缀比无边框布局多占 4 个显示单元。
   const bool Framed = Gaps + Sum(Min) + 4 <= Full;
   const int Available = Full - (Framed ? 4 : 0);
   if (Gaps + Sum(Min) > Available) {
@@ -332,9 +332,9 @@ std::string RenderTableRows(const TuiTable &Table, int Begin, int Count,
   };
   std::string Out;
   if (Framed) {
-    const int Inner = Gaps + Sum(Widths) - 2; // RowText's leading two cells are replaced by "  │ "
+    const int Inner = Gaps + Sum(Widths) - 2; // 将 RowText 开头的两个显示单元替换为 "  │ "
     const auto Corner = [](const char *Unicode, const char *Ascii) {
-      // Dim frame keeps the data rows as the visual focus.
+      // 暗色边框使数据行保持为视觉焦点。
       return Paint(std::string(ConsoleVtEnabled() ? Unicode : Ascii), TuiTone::Muted);
     };
     const auto FrameRule = [&] { return Paint(TerminalRule(Inner + 2), TuiTone::Muted); };
@@ -363,7 +363,7 @@ std::string WrappedMeta(const std::string &Text, int Columns) {
     Out += Paint(Line, TuiTone::Muted) + '\n';
   return Out;
 }
-} // namespace
+} // 命名空间
 
 void TuiTableView::Capture(const TuiTable &Table) {
   Snapshot = Table;
@@ -406,8 +406,8 @@ std::string TuiTableView::Render(int Columns) const {
       : UiText("   Page ", "   页 ") + std::to_string(Page) + "/" +
             std::to_string(PageCount());
   if (!All && PageCount() > 1) {
-    // Position bar after "Page x/y" (plain glyphs: WrappedMeta re-wraps by
-    // measured cells and must not see SGR bytes here).
+    // 将进度条放在 "Page x/y" 之后（使用普通字形：WrappedMeta 按
+    // 测量出的显示单元数重新折行，此处不能包含 SGR 字节）。
     const int Cells = std::min(PageCount(), 20);
     const int Filled = std::clamp(Page * Cells / PageCount(), 1, Cells);
     const std::string Full = ConsoleVtEnabled() ? "█" : "#";
@@ -489,7 +489,7 @@ void Set(const std::string &Text) {
   CloseClipboard();
 }
 
-} // namespace TuiClipboard
+} // 命名空间 TuiClipboard
 
 // ------------------------------------------------------------
 // 十六进制解析 / 转储
@@ -598,7 +598,7 @@ std::string FieldPrompt(const TuiField &Field, const std::string &Suffix) {
   return Prompt;
 }
 
-} // namespace
+} // 命名空间
 
 void TuiDialogStack::Notice(const std::string &Text, NoticeKind Kind) {
   if (Kind == NoticeKind::Error) ConsoleOutputCapture::MarkFailed();
@@ -825,7 +825,7 @@ bool ParseCommandLine(const std::string &Line, std::vector<std::string> &Args,
   std::string Token;
   char Quote = 0;
   bool Started = false;
-  // Backslashes are literal: Windows paths must not become escape sequences.
+  // 反斜杠按字面值处理：Windows 路径不得被解析为转义序列。
   for (char C : Line) {
     if (Quote) {
       if (C == Quote)
@@ -855,4 +855,4 @@ bool ParseCommandLine(const std::string &Line, std::vector<std::string> &Args,
   return true;
 }
 
-} // namespace AegisNT::Tui
+} // 命名空间 AegisNT::Tui

@@ -1,8 +1,9 @@
-"""Native terminal display/navigation/host-input regressions.
+"""原生终端显示、导航和宿主输入回归测试。
 
-Uses the isolated smoke-test app and synthetic files/account settings only.
-No driver loading, process manipulation or real credentials.
+仅使用隔离的冒烟测试应用及合成文件/账户设置。
+不加载驱动、不操控进程，也不使用真实凭据。
 """
+import argparse
 import ctypes as C
 from ctypes import wintypes as W
 import datetime
@@ -39,8 +40,8 @@ def command(terminal, line):
     return until(terminal, lambda data: MARKER in data and PROMPT.search(data))
 
 
-def run():
-    prepare()
+def run(executable):
+    prepare(executable=executable)
     results = []
     transcripts = []
     fixture = OUT / "directory fixture 中文"
@@ -97,7 +98,7 @@ def run():
         assert "home" in PROMPT.search(command(terminal, "back")).group(2)
         results.append("view commands show data; ls returns to Explorer; filters and common help work")
 
-        # These views read normal user-mode state. Avoid driver-dependent pages.
+        # 这些视图读取普通用户态状态。避开依赖驱动的页面。
         for page, expected in (("Settings", "Setting"),
                                ("ServiceManager", "Display Name"),
                                ("Network", "Protocol filter:")):
@@ -110,9 +111,9 @@ def run():
     finally:
         terminal.close()
 
-    # Deliberately leave a real PowerShell parent reading the keyboard while
-    # starting the GUI-subsystem binary without CREATE_NEW_CONSOLE. Its child
-    # must allocate a different console instead of borrowing this input buffer.
+    # 故意让真实的 PowerShell 父进程保持读取键盘，
+    # 同时在不指定 CREATE_NEW_CONSOLE 的情况下启动 GUI 子系统二进制。其子进程
+    # 必须分配另一个控制台，而非借用此输入缓冲区。
     pid_file = OUT / "display-child-pid.txt"
     pid_file.unlink(missing_ok=True)
     ps_script = OUT / "display-parent.ps1"
@@ -131,18 +132,18 @@ def run():
 
     class SlowLogin(BaseHTTPRequestHandler):
         def do_POST(self):
-            # No credential logging or successful authentication: deliberately
-            # trigger the production six-second Qt transfer timeout.
+            # 不记录凭据，也不完成认证：有意
+            # 触发实际的六秒 Qt 传输超时。
             request_started.set()
             release_request.wait(12)
             self.close_connection = True
         def log_message(self, *_):
             pass
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), SlowLogin)
+    server = ThreadingHTTPServer(("127.0.0.1", 8888), SlowLogin)
     server_thread = threading.Thread(target=server.serve_forever, daemon=True)
     server_thread.start()
-    config["LicenseServer"]["Address"] = f"http://127.0.0.1:{server.server_port}"
+    config["LicenseServer"] = {"Address": "http://127.0.0.1:1"}
     config_path.write_text(json.dumps(config), encoding="utf-8")
     startup = subprocess.STARTUPINFO()
     startup.dwFlags = subprocess.STARTF_USESHOWWINDOW
@@ -218,4 +219,7 @@ def run():
 
 
 if __name__ == "__main__":
-    run()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--local-service-exe", type=Path, required=True,
+                        help="Path to AegisNT.exe built with /p:AegisLocalServiceEndpoints=true")
+    run(parser.parse_args().local_service_exe)

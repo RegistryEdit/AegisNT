@@ -6,6 +6,16 @@
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include "DriverStageLog.h"
+
+inline void TraceCoreDriverService(const wchar_t *ServiceName,
+                                   const char *Stage, BOOL Result = TRUE,
+                                   DWORD Error = ERROR_SUCCESS,
+                                   DWORD State = 0) {
+  if (ServiceName && (lstrcmpiW(ServiceName, L"Ring0Core") == 0 ||
+                      lstrcmpiW(ServiceName, L"AegisCore") == 0))
+    AegisNTDriverTrace::Record(Stage, 0, Result, Error, State);
+}
 
 class ScHandleGuard {
 public:
@@ -84,6 +94,7 @@ bool QueryServiceStatusValue(SC_HANDLE Service,
 }
 
 bool QueryDriverServiceState(const wchar_t *ServiceName, DWORD *State) {
+  TraceCoreDriverService(ServiceName, "service.query.begin");
   if (State) {
     *State = SERVICE_STOPPED;
   }
@@ -93,12 +104,16 @@ bool QueryDriverServiceState(const wchar_t *ServiceName, DWORD *State) {
   }
 
   ScHandleGuard Scm(OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT));
+  TraceCoreDriverService(ServiceName, "service.query.scm-open.return",
+                        Scm.Valid(), Scm.Valid() ? 0 : GetLastError());
   if (!Scm.Valid()) {
     return false;
   }
 
   ScHandleGuard Service(
       OpenServiceW(Scm.Get(), ServiceName, SERVICE_QUERY_STATUS));
+  TraceCoreDriverService(ServiceName, "service.query.service-open.return",
+                        Service.Valid(), Service.Valid() ? 0 : GetLastError());
   if (!Service.Valid()) {
     const DWORD Error = GetLastError();
     if (Error == ERROR_SERVICE_DOES_NOT_EXIST) {
@@ -112,7 +127,10 @@ bool QueryDriverServiceState(const wchar_t *ServiceName, DWORD *State) {
   }
 
   SERVICE_STATUS_PROCESS Status{};
-  if (!QueryServiceStatusValue(Service.Get(), &Status)) {
+  const bool Queried = QueryServiceStatusValue(Service.Get(), &Status);
+  TraceCoreDriverService(ServiceName, "service.query.status.return", Queried,
+                        Queried ? 0 : GetLastError(), Status.dwCurrentState);
+  if (!Queried) {
     return false;
   }
   if (State) {
@@ -203,11 +221,17 @@ bool WaitForDriverDeviceReady(const wchar_t *ServiceName, DWORD TimeoutMs) {
   const ULONGLONG Deadline = GetTickCount64() + TimeoutMs;
   DWORD LastError = ERROR_FILE_NOT_FOUND;
   do {
+    TraceCoreDriverService(ServiceName, "service.device-open.begin");
     HANDLE Device =
         CreateFileW(DevicePath, GENERIC_READ | GENERIC_WRITE, 0, nullptr,
                     OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    TraceCoreDriverService(ServiceName, "service.device-open.return",
+                          Device != INVALID_HANDLE_VALUE,
+                          Device != INVALID_HANDLE_VALUE ? 0 : GetLastError());
     if (Device != INVALID_HANDLE_VALUE) {
+      TraceCoreDriverService(ServiceName, "service.device-close.begin");
       CloseHandle(Device);
+      TraceCoreDriverService(ServiceName, "service.device-close.return");
       return true;
     }
 
@@ -339,6 +363,7 @@ DWORD OpenOrCreateDriverService(SC_HANDLE Scm, const wchar_t *ServiceName,
 }
 
 DWORD LoadDriverService(const wchar_t *DriverPath, const wchar_t *ServiceName) {
+  TraceCoreDriverService(ServiceName, "service.load.begin");
   wchar_t FullPath[MAX_PATH];
   if (!GetFullDriverPathValue(DriverPath, FullPath, MAX_PATH)) {
     wprintf(L"[!] Invalid driver path: %s\n", DriverPath);
@@ -374,7 +399,11 @@ DWORD LoadDriverService(const wchar_t *DriverPath, const wchar_t *ServiceName) {
 
   if (!QueryServiceStatusValue(Service.Get(), &Status) ||
       Status.dwCurrentState != SERVICE_RUNNING) {
-    if (!StartServiceW(Service.Get(), 0, nullptr)) {
+    TraceCoreDriverService(ServiceName, "service.start.begin");
+    const BOOL Started = StartServiceW(Service.Get(), 0, nullptr);
+    TraceCoreDriverService(ServiceName, "service.start.return", Started,
+                          Started ? 0 : GetLastError());
+    if (!Started) {
       const DWORD Error = GetLastError();
       if (Error != ERROR_SERVICE_ALREADY_RUNNING) {
         SetLastError(Error);
@@ -388,7 +417,11 @@ DWORD LoadDriverService(const wchar_t *DriverPath, const wchar_t *ServiceName) {
     }
   }
 
-  if (!WaitForDriverDeviceReady(ServiceName, 15000)) {
+  TraceCoreDriverService(ServiceName, "service.device-ready.begin");
+  const bool DeviceReady = WaitForDriverDeviceReady(ServiceName, 15000);
+  TraceCoreDriverService(ServiceName, "service.device-ready.return", DeviceReady,
+                        DeviceReady ? 0 : GetLastError());
+  if (!DeviceReady) {
     DWORD State = SERVICE_STOPPED;
     if (!QueryDriverServiceState(ServiceName, &State) ||
         State != SERVICE_RUNNING) {
@@ -398,7 +431,9 @@ DWORD LoadDriverService(const wchar_t *DriverPath, const wchar_t *ServiceName) {
     }
   }
 
+  TraceCoreDriverService(ServiceName, "service.loaded.before-console-print");
   wprintf(L"[Success] Driver \"%s\" loaded\n", ServiceName);
+  TraceCoreDriverService(ServiceName, "service.loaded.after-console-print");
   return 0;
 }
 

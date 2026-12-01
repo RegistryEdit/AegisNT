@@ -52,4 +52,4 @@ inline bool CopyUtf8ToClipboardText(const std::string &Text) {
   return true;
 }
 
-} // namespace Platform
+} // 命名空间 Platform

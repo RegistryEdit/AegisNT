@@ -74,6 +74,11 @@ bool LoadModuleInstance(ModuleEntry &Module, QString *Error = nullptr) {
   // 随后把缓存的选项逐个写入模块实例（SetOption）。
   if (Module.Loaded && Module.Handle && Module.ModuleInstance)
     return true;
+  QJsonObject Manifest; QString ManifestError;
+  if (!AegisNT::ValidateModuleManifest(QString::fromStdString(Module.Path), Manifest, ManifestError)) {
+    if (Error) *Error = ManifestError;
+    return false;
+  }
   const std::wstring Path = WidePath(QString::fromStdString(Module.Path));
   HMODULE Handle = LoadLibraryW(Path.c_str());
   if (!Handle) {
@@ -99,6 +104,7 @@ bool LoadModuleInstance(ModuleEntry &Module, QString *Error = nullptr) {
     return false;
   }
   Module.Handle = Handle;
+  Module.SupportsCancel = GetProcAddress(Handle, "StopModule") != nullptr;
   Module.ModuleInstance = Instance;
   for (const ModuleOption &Option : Module.Options) {
     if (!Option.Value.empty())
@@ -109,9 +115,9 @@ bool LoadModuleInstance(ModuleEntry &Module, QString *Error = nullptr) {
   return true;
 }
 
-ModuleEntry ProbeModuleFile(const QString &Path) {
-  // 探测单个 DLL 模块：尝试加载并读取模块自述信息（名称/描述/
-  // 作者/类型/选项），随后立即卸载，仅保留元数据用于列表展示。
+ModuleEntry ProbeModuleFile(const QString &Path, bool KeepLoaded = false) {
+  // 探测单个 DLL 模块：读取名称、类型和选项；自动加载时保留
+  // 实例，避免扫描后再次执行 DLL 初始化和模块构造。
   ModuleEntry Module;
   Module.Path = Utf8Bytes(QFileInfo(Path).absoluteFilePath());
   Module.Name = Utf8Bytes(QFileInfo(Path).completeBaseName());
@@ -141,7 +147,8 @@ ModuleEntry ProbeModuleFile(const QString &Path) {
     Item.Required = OptionPointer->GetRequired() == OptionRequired::Required;
     Module.Options.push_back(Item);
   }
-  DestroyModuleInstance(Module);
+  if (!KeepLoaded)
+    DestroyModuleInstance(Module);
   Module.Valid = true;
   return Module;
 }
@@ -187,28 +194,57 @@ bool InvokeModuleCheckWithSeh(ModuleBase *Instance, bool *Result,
   }
 }
 
-void ScanRuntimeModules() {
-  // 全量扫描运行时模块（DLL 插件目录 + 驱动目录）：
-  // 先卸载旧实例，再探测新文件，最后按配置决定是否自动加载。
-  if (ModuleRunning.load())
-    return;
-  for (ModuleEntry &Module : DllModules)
-    DestroyModuleInstance(Module);
-  for (ModuleEntry &Driver : DriverModules)
-    Driver.Loaded = QueryDriverLoadedState(Driver);
-  DllModules.clear();
-  DriverModules.clear();
+struct RuntimeModuleScanRequest {
+  QStringList ModulePaths;
+  QStringList DriverPaths;
+  bool LoadModules = false;
+  bool LoadDrivers = false;
+};
 
-  for (const QString &ConfiguredPath :
-       ConfigurationPaths("Modules", "./Modules")) {
-    QDir Directory(ResolveRuntimePath(ConfiguredPath));
+struct RuntimeModuleScanResult {
+  std::vector<ModuleEntry> Modules;
+  std::vector<ModuleEntry> Drivers;
+  QString Error;
+
+  ~RuntimeModuleScanResult() {
+    // 成功时条目会被移动给 GUI。未发布的条目仍归属本结果，
+    // 即使其所有者在启动期间退出也不例外。
+    for (auto &Module : Modules)
+      DestroyModuleInstance(Module);
+  }
+};
+
+QPointer<AegisNT::AsyncStartupTask> RuntimeModuleScanTask;
+
+bool RuntimeModulesScanning() {
+  return RuntimeModuleScanTask && RuntimeModuleScanTask->IsRunning();
+}
+
+RuntimeModuleScanRequest RuntimeModuleScanConfiguration() {
+  RuntimeModuleScanRequest Request;
+  // 在 GUI 线程上解析路径并复制配置。worker 绝不读取可变的应用
+  // 上下文或已发布的模块容器。
+  for (const auto &Path : ConfigurationPaths("Modules", "./Modules"))
+    Request.ModulePaths.append(ResolveRuntimePath(Path));
+  for (const auto &Path : ConfigurationPaths("Drivers", "./Drivers"))
+    Request.DriverPaths.append(ResolveRuntimePath(Path));
+  Request.LoadModules = ConfigurationValue("Modules", "AutoLoad", true).toBool();
+  Request.LoadDrivers = ConfigurationValue("Drivers", "AutoLoad", true).toBool();
+  return Request;
+}
+
+void CollectRuntimeModules(const RuntimeModuleScanRequest &Request,
+                           RuntimeModuleScanResult &Result) {
+  for (const QString &Path : Request.ModulePaths) {
+    QDir Directory(Path);
     for (const QFileInfo &File :
          Directory.entryInfoList({"*.dll"}, QDir::Files, QDir::Name))
-      DllModules.push_back(ProbeModuleFile(File.absoluteFilePath()));
+      // 自动加载会保留探测到的实例，而不是重复构造两次。
+      Result.Modules.push_back(ProbeModuleFile(File.absoluteFilePath(),
+                                               Request.LoadModules));
   }
-  for (const QString &ConfiguredPath :
-       ConfigurationPaths("Drivers", "./Drivers")) {
-    QDir Directory(ResolveRuntimePath(ConfiguredPath));
+  for (const QString &Path : Request.DriverPaths) {
+    QDir Directory(Path);
     for (const QFileInfo &File :
          Directory.entryInfoList({"*.sys"}, QDir::Files, QDir::Name)) {
       ModuleEntry Module;
@@ -220,31 +256,111 @@ void ScanRuntimeModules() {
       Module.ServiceName =
           Utf8Bytes(NormalizedServiceName(File.completeBaseName()));
       Module.Loaded = QueryDriverLoadedState(Module);
-      DriverModules.push_back(Module);
+      Result.Drivers.push_back(Module);
     }
   }
 
-  if (ConfigurationValue("Modules", "AutoLoad", true).toBool()) {
-    for (ModuleEntry &Module : DllModules) {
-      if (Module.Valid)
-        LoadModuleInstance(Module);
+  if (Request.LoadDrivers) {
+    QStringList Failures;
+    for (ModuleEntry &Driver : Result.Drivers) {
+      QString Error;
+      if (!SetDriverLoaded(Driver, true, &Error))
+        Failures.append(QString::fromStdString(Driver.Name) + ": " +
+                        (Error.isEmpty() ? QStringLiteral("Driver auto-load failed.") : Error));
     }
+    Result.Error = Failures.join('\n');
   }
-  if (ConfigurationValue("Drivers", "AutoLoad", true).toBool()) {
-    for (ModuleEntry &Driver : DriverModules)
-      SetDriverLoaded(Driver, true);
-  }
+}
+
+void PublishRuntimeModules(RuntimeModuleScanResult &Result) {
+  DllModules = std::move(Result.Modules);
+  DriverModules = std::move(Result.Drivers);
+  // 防止结果析构时卸载现已由列表持有的句柄。
+  Result.Modules.clear();
+  Result.Drivers.clear();
   ModulesScanned = true;
+  AegisNT::Tui::MarkMutated();
+  if (!Result.Error.isEmpty())
+    AppendConsoleOutput("[!] Module scan: " + Result.Error + "\n");
+}
+
+void ScanRuntimeModules() {
+  // 同步入口仍保留给独立控制台使用。启动期间的 GUI 请求必须遵循
+  // 进行中的扫描，而不是与它竞争。
+  if (ApplicationState.RuntimeShutdownStarted.load() || ModuleRunning.load() || RuntimeModulesScanning())
+    return;
+  for (ModuleEntry &Module : DllModules)
+    DestroyModuleInstance(Module);
+  DllModules.clear();
+  DriverModules.clear();
+  RuntimeModuleScanResult Result;
+  CollectRuntimeModules(RuntimeModuleScanConfiguration(), Result);
+  PublishRuntimeModules(Result);
+}
+
+void RequestRuntimeModuleScan(QObject *Context,
+                              std::function<void()> OnReady = {},
+                              bool Rescan = false) {
+  if (ApplicationState.RuntimeShutdownStarted.load())
+    return;
+  if (ModulesScanned && !Rescan && !RuntimeModulesScanning()) {
+    if (OnReady)
+      OnReady();
+    return;
+  }
+  if (ModuleRunning.load())
+    return;
+  if (!RuntimeModuleScanTask)
+    RuntimeModuleScanTask = new AegisNT::AsyncStartupTask(qApp);
+  if (!RuntimeModulesScanning()) {
+    // 在开始重新扫描之前先清理旧实例。worker 不会修改任何已发布的
+    // 条目；页面在完成前看到的是空列表或加载中列表。
+    for (ModuleEntry &Module : DllModules)
+      DestroyModuleInstance(Module);
+    DllModules.clear();
+    DriverModules.clear();
+    ModulesScanned = false;
+    const auto Request = RuntimeModuleScanConfiguration();
+    const auto Result = std::make_shared<RuntimeModuleScanResult>();
+    RuntimeModuleScanTask->Start([Request, Result] {
+      try {
+        CollectRuntimeModules(Request, *Result);
+      } catch (const std::exception &Error) {
+        Result->Error = QString::fromLocal8Bit(Error.what());
+      } catch (...) {
+        Result->Error = "Module initialization failed.";
+      }
+    }, [Result] { PublishRuntimeModules(*Result); });
+  }
+  if (OnReady)
+    RuntimeModuleScanTask->OnFinished(Context, std::move(OnReady));
 }
 
 void EnsureRuntimeModulesScanned() {
-  if (!ModulesScanned)
-    ScanRuntimeModules();
+  if (!ModulesScanned && !RuntimeModulesScanning()) {
+    if (qApp && !AegisNT::Tui::ConsoleSurfaceActive())
+      RequestRuntimeModuleScan(qApp);
+    else
+      ScanRuntimeModules();
+  }
+}
+
+void RequestRuntimeStartup(QObject *Context) {
+  // Both renderers enter here after their startup login/Skip flow. The shared
+  // scan task belongs to qApp, so switching windows cannot cancel or duplicate
+  // DLL/driver initialization that is already in progress.
+  if (!Context || ApplicationState.RuntimeShutdownStarted.load() || ModulesScanned)
+    return;
+  if (ConfigurationValue("Modules", "AutoLoad", true).toBool() ||
+      ConfigurationValue("Drivers", "AutoLoad", true).toBool())
+    RequestRuntimeModuleScan(Context);
 }
 
 void CleanupManagedDriversOnExit() {
   // 程序退出清理：按逆序卸载本次运行期间加载的驱动服务，
-  // 失败项汇总后输出到控制台（由 aboutToQuit 钩子触发）。
+  // 失败项汇总后输出到控制台（由入口的退出 guard 触发）。
+  if (RuntimeModuleScanTask)
+    RuntimeModuleScanTask->Wait();
   if (AegisNT::ApplicationContext().DriverShutdownPerformed.exchange(true))
     return;
 
@@ -254,6 +370,9 @@ void CleanupManagedDriversOnExit() {
   QStringList Failures;
   for (auto It = DriverModules.rbegin(); It != DriverModules.rend(); ++It) {
     ModuleEntry &Driver = *It;
+    if (!Driver.Loaded)
+      continue;
+    Driver.Loaded = QueryDriverLoadedState(Driver);
     if (!Driver.Loaded)
       continue;
 
@@ -275,6 +394,52 @@ void CleanupManagedDriversOnExit() {
     AppendConsoleOutput(QString::fromStdWString(Message) + "\n");
   }
 }
+
+void CleanupRuntimeOnExit() {
+  if (ApplicationState.RuntimeShutdownStarted.exchange(true))
+    return;
+  if (ActiveConsoleProcess &&
+      ActiveConsoleProcess->state() != QProcess::NotRunning) {
+    ActiveConsoleProcess->kill();
+    ActiveConsoleProcess->waitForFinished(1000);
+  }
+  if (RuntimeModuleScanTask)
+    RuntimeModuleScanTask->Wait();
+  AegisNT::ShutdownOperationTasks();
+  AegisNT::Tui::ShutdownTuiTasks();
+  AegisNT::ShutdownBackgroundWorkers();
+  // 页面析构函数会停止持久监视器；至此所有已注册的 worker 都已
+  // 释放其使用的模块与驱动引用。
+  ModuleRunning = false;
+  RunningModulePath.clear();
+  UnprotectProcess(GetCurrentProcessId());
+  for (auto It = DllModules.rbegin(); It != DllModules.rend(); ++It)
+    DestroyModuleInstance(*It);
+  auto &Service = AegisNT::GlobalModuleService();
+  for (auto It = Service.GetDllModules().rbegin();
+       It != Service.GetDllModules().rend(); ++It)
+    Service.DestroyModuleInstance(*It);
+  // 子进程可能拥有针对相同驱动服务的记录。先释放本进程的 DLL
+  // 依赖，再允许其清理工作停止这些服务。
+  AegisNT::Tui::ShutdownConsoleSurface();
+  // 两个进程中的插件析构函数均已在驱动清理之前执行完毕。
+  CleanupManagedDriversOnExit();
+  Service.CleanupOnExit();
+}
+
+struct RuntimeShutdownGuard {
+  explicit RuntimeShutdownGuard(std::function<void()> Finalize = {})
+      : Finalize(std::move(Finalize)) {}
+  ~RuntimeShutdownGuard() {
+    CleanupRuntimeOnExit();
+    if (Finalize)
+      Finalize();
+  }
+  RuntimeShutdownGuard(const RuntimeShutdownGuard &) = delete;
+  RuntimeShutdownGuard &operator=(const RuntimeShutdownGuard &) = delete;
+private:
+  std::function<void()> Finalize;
+};
 
 bool SetDriverLoaded(ModuleEntry &Module, bool Loaded, QString *Error) {
   // 以服务方式装载/卸载驱动：装载用驱动的.sys 路径，卸载用服务名；
@@ -329,7 +494,7 @@ bool StartModuleExecution(ModuleEntry *Entry, PlainTextEdit *Output) {
   // 启动模块：单实例互斥（ModuleRunning），加载模块、校验必填选项，
   // 在后台线程执行 Run()，并用 SEH/C++ 异常兜底；模块 stdout 经
   // CaptureOutputStreaming 增量解码后追加到模块输出框。
-  if (!Entry || ModuleRunning.exchange(true))
+  if (!Entry || ApplicationState.RuntimeShutdownStarted.load() || RuntimeModulesScanning() || ModuleRunning.exchange(true))
     return false;
   QString Error;
   if (!LoadModuleInstance(*Entry, &Error)) {
@@ -348,7 +513,21 @@ bool StartModuleExecution(ModuleEntry *Entry, PlainTextEdit *Output) {
   const QString Name = QString::fromStdString(Entry->Name);
   ClearModuleOutput();
   AppendModuleOutput("[*] Starting: " + Name + "\n");
-  std::thread([Entry, Instance, Name] {
+  AegisNT::SubmitOperation("Module / " + Name, [Entry, Instance, Name](AegisNT::OperationTask &Task) {
+    struct RunCleanup {
+      AegisNT::OperationTask &Task;
+      ~RunCleanup() {
+        Task.SetCancelHandler({}, false);
+        RunningModulePath.clear();
+        ModuleRunning = false;
+        AegisNT::Tui::MarkMutated();
+      }
+    } Cleanup{Task};
+    Task.SetRequest({{"operation", "module.run"}, {"path", QString::fromStdString(Entry->Path)}, {"supportsCancel", Entry->SupportsCancel}});
+    const auto Cancel = reinterpret_cast<void (*)()>(GetProcAddress(Entry->Handle, "StopModule"));
+    Task.SetCancelHandler(Cancel ? std::function<void()>([Cancel] { Cancel(); }) : std::function<void()>{}, Cancel != nullptr);
+    if (Task.IsCancelled())
+      return;
     bool Ok = false;
     QString Failure;
     const std::string Captured = Module::CaptureOutputStreaming(
@@ -375,9 +554,9 @@ bool StartModuleExecution(ModuleEntry *Entry, PlainTextEdit *Output) {
     if (Captured.empty() && !Ok && Failure.isEmpty())
       AppendModuleOutput("[!] Module returned failure without output.\n");
     AppendModuleOutput(QString("[*] Finished: %1\n").arg(Ok ? "OK" : "FAILED"));
-    RunningModulePath.clear();
-    ModuleRunning = false;
-    AegisNT::Tui::MarkMutated(); // 模块运行结束：另一前端刷新
-  }).detach();
+    AegisNT::OperationItemResult Result; Result.Target = QString::fromStdString(Entry->Path); Result.Method = "module.run";
+    Result.Succeeded = Ok && Failure.isEmpty(); Result.State = Result.Succeeded ? "Completed" : "Failed"; Result.Detail = Failure;
+    Task.AddResult(Result);
+  });
   return true;
 }
