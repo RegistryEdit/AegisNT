@@ -1,0 +1,13 @@
+# Standard repository profile.
+# Apply this file at the root of the public standard-version repository.
+# The default deny rule keeps premium drivers, modules, license-server code,
+# and premium UI sources out even if the profile is copied into the full tree.
+
+*
+!/.gitignore
+!/CMakeLists.txt
+!/Main.cpp
+!/README.md
+!/Source/
+!/Source/**
+
