@@ -1,0 +1,417 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" ToolsVersion="18.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{5B98A043-9B4F-4515-A626-A4DBCFD98954}</ProjectGuid>
+    <Keyword>QtVS_v304</Keyword>
+    <WindowsTargetPlatformVersion Condition="'$(Configuration)|$(Platform)' == 'Debug|x64'">10.0</WindowsTargetPlatformVersion>
+    <WindowsTargetPlatformVersion Condition="'$(Configuration)|$(Platform)' == 'Release|x64'">10.0</WindowsTargetPlatformVersion>
+    <QtMsBuild Condition="'$(QtMsBuild)'=='' OR !Exists('$(QtMsBuild)\qt.targets')">$(MSBuildProjectDirectory)\QtMsBuild</QtMsBuild>
+    <AegisDebugDependenciesDir Condition="'$(AegisDebugDependenciesDir)'==''">$(MSBuildProjectDirectory)\out\debug-deps\install</AegisDebugDependenciesDir>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)' == 'Debug|x64'" Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <PlatformToolset>v145</PlatformToolset>
+    <UseDebugLibraries>true</UseDebugLibraries>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)' == 'Release|x64'" Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <PlatformToolset>v145</PlatformToolset>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <WholeProgramOptimization>true</WholeProgramOptimization>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Condition="Exists('$(QtMsBuild)\qt_defaults.props')">
+    <Import Project="$(QtMsBuild)\qt_defaults.props" />
+  </ImportGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)' == 'Debug|x64'" Label="QtSettings">
+    <QtInstall>D:\Qt\6.7.3\msvc2022_64</QtInstall>
+    <QtModules>core;gui;widgets;network;opengl</QtModules>
+    <QtBuildConfig>debug</QtBuildConfig>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)' == 'Release|x64'" Label="QtSettings">
+    <QtInstall>D:\Qt\6.7.3\msvc2022_64</QtInstall>
+    <QtModules>core;gui;widgets;network;opengl</QtModules>
+    <QtBuildConfig>release</QtBuildConfig>
+  </PropertyGroup>
+  <Target Name="QtMsBuildNotFound" BeforeTargets="CustomBuild;ClCompile" Condition="!Exists('$(QtMsBuild)\qt.targets') or !Exists('$(QtMsBuild)\qt.props')">
+    <Message Importance="High" Text="QtMsBuild: could not locate qt.targets, qt.props; project may not build correctly." />
+  </Target>
+  <ImportGroup Label="ExtensionSettings" />
+  <ImportGroup Label="Shared" />
+  <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)' == 'Debug|x64'">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+    <Import Project="$(QtMsBuild)\Qt.props" />
+  </ImportGroup>
+  <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)' == 'Release|x64'">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+    <Import Project="$(QtMsBuild)\Qt.props" />
+    <Import Project="D:\Qt\6.7.3\msvc2022_64\share\QWindowKit\msbuild\QWindowKit.props" />
+  </ImportGroup>
+  <PropertyGroup Label="UserMacros" />
+  <!-- Qt/MSBuild 将 QtIncludePath 放在编译器搜索路径的最前面，使
+       本地构建的头文件优先于 Qt 工具包中的 Release 版本。 -->
+  <ItemGroup Condition="'$(Configuration)|$(Platform)' == 'Debug|x64'">
+    <QtIncludePath Include="$(AegisDebugDependenciesDir)\include;$(AegisDebugDependenciesDir)\include\QFluent" />
+  </ItemGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)' == 'Debug|x64'">
+    <ExternalIncludePath>D:\OpenSSL-Win64\include;D:\Qt\6.7.3\msvc2022_64\include;$(ExternalIncludePath)</ExternalIncludePath>
+    <LibraryPath>$(AegisDebugDependenciesDir)\lib;$(QtInstall)\lib;$(LibraryPath)</LibraryPath>
+    <OutDir>$(ProjectDir)Bin\Debug\</OutDir>
+    <IntDir>$(ProjectDir)AegisNT\Bin\Obj\Debug\</IntDir>
+    <TargetName>AegisNT</TargetName>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)' == 'Release|x64'">
+    <ExternalIncludePath>D:\Qt\6.7.3\msvc2022_64\include;$(ExternalIncludePath)</ExternalIncludePath>
+    <LibraryPath>D:\Qt\6.7.3\msvc2022_64\lib;$(LibraryPath)</LibraryPath>
+    <OutDir>$(SolutionDir)Bin\</OutDir>
+    <IntDir>$(ShortProjectName)\Bin\Obj\</IntDir>
+    <TargetName>AegisNT</TargetName>
+  </PropertyGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <Link>
+      <AdditionalDependencies>QFluent.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+    <ClCompile>
+      <LanguageStandard>stdcpp20</LanguageStandard>
+      <AdditionalIncludeDirectories>D:\Qt\6.7.3\msvc2022_64\include\QFluent;D:\Qt\6.7.3\msvc2022_64\include\QWindowKit;D:\OpenSSL-Win64\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <ClCompile>
+      <LanguageStandard_C>stdc17</LanguageStandard_C>
+      <BufferSecurityCheck>false</BufferSecurityCheck>
+    </ClCompile>
+    <Link>
+      <AdditionalLibraryDirectories>D:\OpenSSL-Win64\lib\VC\x64\MD;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>dwmapi.lib;tdh.lib;iphlpapi.lib;ws2_32.lib;wintrust.lib;crypt32.lib;libssl.lib;libcrypto.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <UACExecutionLevel>RequireAdministrator</UACExecutionLevel>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)' == 'Debug|x64'" Label="Configuration">
+    <ClCompile>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+      <WarningLevel>Level3</WarningLevel>
+      <SDLCheck>true</SDLCheck>
+      <ConformanceMode>true</ConformanceMode>
+      <LanguageStandard>stdcpp20</LanguageStandard>
+      <AdditionalIncludeDirectories>$(AegisDebugDependenciesDir)\include\QFluent;$(AegisDebugDependenciesDir)\include;D:\OpenSSL-Win64\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalOptions>/bigobj %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <Link>
+      <SubSystem>Windows</SubSystem>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <AdditionalLibraryDirectories>D:\OpenSSL-Win64\lib\VC\x64\MDd;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>QFluentd.lib;QWKCored.lib;QWKWidgetsd.lib;dwmapi.lib;tdh.lib;iphlpapi.lib;ws2_32.lib;wintrust.lib;crypt32.lib;libssl.lib;libcrypto.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <UACExecutionLevel>RequireAdministrator</UACExecutionLevel>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)' == 'Release|x64'" Label="Configuration">
+    <ClCompile>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+      <SDLCheck>false</SDLCheck>
+      <ConformanceMode>true</ConformanceMode>
+      <FunctionLevelLinking>true</FunctionLevelLinking>
+      <IntrinsicFunctions>true</IntrinsicFunctions>
+    </ClCompile>
+    <Link>
+      <SubSystem>Windows</SubSystem>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <EnableCOMDATFolding>true</EnableCOMDATFolding>
+      <OptimizeReferences>true</OptimizeReferences>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <AdditionalIncludeDirectories>$(ProjectDir)External\Workbench\asmjit;$(ProjectDir)External\Workbench\asmtk\src;$(ProjectDir)External\Workbench\lua-5.3.6\src;$(ProjectDir)External\ImGui;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions Condition="'$(AegisStartupIntegration)' == 'true'">IMGUI_ENABLE_TEST_ENGINE;AEGISNT_LOCAL_SERVICE_ENDPOINTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions Condition="'$(AegisStartupIntegration)' != 'true' And '$(AegisLocalServiceEndpoints)' == 'true'">AEGISNT_LOCAL_SERVICE_ENDPOINTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup>
+    <ClCompile><PreprocessorDefinitions>ASMJIT_STATIC;ASMTK_STATIC;%(PreprocessorDefinitions)</PreprocessorDefinitions></ClCompile>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="External\Workbench\asmjit\asmjit\**\*.cpp" Exclude="External\Workbench\asmjit\asmjit\**\*_test.cpp">
+      <ObjectFileName>$(IntDir)asmjit_%(Filename).obj</ObjectFileName>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="External\Workbench\asmtk\src\asmtk\*.cpp">
+      <ObjectFileName>$(IntDir)asmtk_%(Filename).obj</ObjectFileName>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="External\Workbench\lua-5.3.6\src\*.c" Exclude="External\Workbench\lua-5.3.6\src\lua.c;External\Workbench\lua-5.3.6\src\luac.c">
+      <ObjectFileName>$(IntDir)lua_%(Filename).obj</ObjectFileName>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="AegisNT.cpp" Condition="'$(AegisStartupIntegration)' != 'true'" />
+    <ClCompile Include="Tests\GuiStartupIntegration.cpp" Condition="'$(AegisStartupIntegration)' == 'true'" />
+    <ClCompile Include="Tests\MusicLyricsServiceTests.cpp" Condition="'$(AegisStartupIntegration)' == 'true'" />
+    <ClCompile Include="Source\Core\Runtime\RuntimePaths.cpp" />
+    <ClCompile Include="Source\AppContext.cpp" />
+    <ClCompile Include="Source\UI\Pages\PageRegistry.cpp" />
+    <ClCompile Include="Source\UI\Chat\ChatSession.cpp" />
+    <ClCompile Include="Source\UI\Chat\ChatWindow.cpp" />
+    <ClCompile Include="Source\UI\Common\Widgets\DynamicIsland.cpp" />
+    <ClCompile Include="Source\UI\Common\Widgets\VisualModuleList.cpp" />
+    <ClCompile Include="Source\UI\Common\Widgets\VisualOverlayModule.cpp" />
+    <ClCompile Include="Source\UI\Common\Widgets\VisualModules.cpp" />
+    <ClCompile Include="Source\UI\Common\Widgets\VisualHudPreview.cpp" />
+    <ClCompile Include="Source\UI\Common\Widgets\NlWorkspace.cpp" />
+    <ClCompile Include="Source\UI\Common\Widgets\NlQtBridge.cpp" />
+    <ClCompile Include="External\ImGui\imgui.cpp" />
+    <ClCompile Include="External\ImGui\imgui_draw.cpp" />
+    <ClCompile Include="External\ImGui\imgui_tables.cpp" />
+    <ClCompile Include="External\ImGui\imgui_widgets.cpp" />
+    <ClCompile Include="External\ImGui\backends\imgui_impl_dx11.cpp" />
+    <!-- Core 层 -->
+    <ClCompile Include="Source\Core\Configuration\ConfigurationManager.cpp" />
+    <ClCompile Include="Source\Core\Configuration\ServerEndpoints.cpp" />
+    <ClCompile Include="Source\Core\Module\ModuleService.cpp" />
+    <ClCompile Include="Source\Core\Auth\AuthService.cpp" />
+    <!-- Platform 层 -->
+    <ClCompile Include="Platform\AegisCoreClient.cpp" />
+    <ClCompile Include="Platform\NetEaseMusicBridge\MusicPlayback.cpp" />
+    <ClCompile Include="Platform\NetEaseMusicBridge\CloudMusicMemoryReader.cpp" />
+    <!-- Services 层 -->
+    <ClCompile Include="Source\UI\Pages\KernelDiagnosticsPage.cpp" />
+    <ClCompile Include="Source\Services\KernelDiagnosticsService.cpp" />
+    <ClCompile Include="Source\Services\KernelDebugService.cpp" />
+    <ClCompile Include="Source\Debugger\Workbench\Workbench.cpp" />
+    <ClCompile Include="Source\Debugger\Workbench\MemoryWorkbenchService.cpp" />
+    <ClCompile Include="Source\Debugger\Workbench\ProcessDebugger.cpp" />
+    <ClCompile Include="Source\Debugger\Workbench\ScriptRuntime.cpp" />
+    <ClCompile Include="Source\UI\Pages\MemoryWorkbenchPage.cpp" />
+    <ClCompile Include="Source\Services\LyricsTimeline.cpp" />
+    <ClCompile Include="Source\Services\MusicLyricsService.cpp" />
+    <ClCompile Include="Source\Debugger\Monitor\MonitorCore.cpp" />
+    <ClCompile Include="Source\Debugger\Monitor\GuestMemory.cpp" />
+    <ClCompile Include="Source\Debugger\Monitor\X64Unwind.cpp" />
+    <ClCompile Include="Source\Debugger\Monitor\RootConsole.cpp" />
+    <ClCompile Include="Source\UI\Pages\DebugerPage.cpp" />
+    <ClCompile Include="Source\Services\ThreadDiagnostics.cpp" />
+    <ClCompile Include="Source\Services\DriverService.cpp" />
+    <ClCompile Include="Source\Services\DriverServiceEnumImpl.cpp" />
+    <ClCompile Include="Source\Services\OperationTasks.cpp" />
+    <ClCompile Include="Source\Services\SystemOperations.cpp" />
+    <ClCompile Include="Source\Services\MemoryScan.cpp" />
+    <ClCompile Include="Source\Services\MemoryRange.cpp" />
+    <ClCompile Include="Source\UI\Pages\MemoryRangeEditor.cpp" />
+    <ClCompile Include="External\Zydis\Zydis.c"><LanguageStandard_C>stdc17</LanguageStandard_C></ClCompile>
+    <ClCompile Include="Source\Services\SystemInspection.cpp" />
+    <ClCompile Include="Source\Services\SystemServices.cpp" />
+    <ClCompile Include="Source\Services\SystemRegistry.cpp" />
+    <ClCompile Include="Source\Services\FirewallOperations.cpp" />
+    <ClCompile Include="Source\Services\FileOperationService.cpp" />
+    <ClCompile Include="Source\UI\Common\RuntimeLanguage.cpp" />
+    <ClCompile Include="Source\UI\Common\Widgets\OperationModeDialog.cpp" />
+    <!-- 以下 QtMoc 头文件所需的实现。 -->
+    <ClCompile Include="Source\UI\Common\Base\PageBase.cpp" />
+    <ClCompile Include="Source\UI\Common\Widgets\RefreshControl.cpp" />
+    <ClCompile Include="Source\UI\Common\Widgets\LiquidGlassRenderer.cpp" />
+    <ClCompile Include="Source\UI\Common\Widgets\FluentFileDialog.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="Source\UI\Common\Widgets\FluentMaterial.h" />
+    <ClInclude Include="Source\Services\KernelDebugService.h" />
+    <ClInclude Include="Source\Debugger\Workbench\Workbench.h" />
+    <ClInclude Include="Source\Debugger\Workbench\ProcessDebugger.h" />
+    <ClInclude Include="Source\UI\Pages\MemoryWorkbenchPage.h" />
+    <ClInclude Include="Source\Services\MusicLyricsFrame.h" />
+    <ClInclude Include="Source\Services\LyricsTimeline.h" />
+    <ClInclude Include="Source\Services\MusicLyricsService.h" />
+    <ClInclude Include="Source\Debugger\Monitor\MonitorCore.h" />
+    <ClInclude Include="Source\Debugger\Monitor\GuestMemory.h" />
+    <ClInclude Include="Source\Debugger\Monitor\X64Unwind.h" />
+    <ClInclude Include="Source\Debugger\Monitor\RootConsole.h" />
+    <ClInclude Include="Source\UI\Pages\DebugerPage.h" />
+    <ClInclude Include="Source\UI\Common\FontSettings.h" />
+    <ClInclude Include="Source\Core\Runtime\PerformancePolicy.h" />
+    <ClInclude Include="Source\UI\Common\Widgets\MsdfGlyphImage.h" />
+    <ClInclude Include="Source\UI\Common\Widgets\ImGuiFrameRenderer.h" />
+    <ClInclude Include="Source\UI\Common\Widgets\ImGuiFrameRenderer.inl" />
+    <ClInclude Include="Source\UI\Common\Widgets\VisualModuleList.h" />
+    <ClInclude Include="Source\UI\Common\Widgets\VisualOverlayModule.h" />
+    <ClInclude Include="Source\UI\Common\Widgets\VisualModules.h" />
+    <ClInclude Include="Source\UI\Common\Widgets\VisualHudPreview.h" />
+    <ClInclude Include="Source\UI\Common\Widgets\LiquidGlassFrame.h" />
+    <ClInclude Include="Source\UI\Common\Widgets\LiquidGlassRenderer.h" />
+    <ClInclude Include="Source\UI\Common\Widgets\ThemeShaders.h" />
+    <ClInclude Include="Source\UI\Common\Widgets\ThemeBackdrop.h" />
+    <ClInclude Include="Platform\LiquidGlassBackdrop.h" />
+    <ClInclude Include="Platform\NetEaseMusicBridge\MusicPlayback.h" />
+    <ClInclude Include="Platform\NetEaseMusicBridge\CloudMusicMemoryReader.h" />
+    <ClInclude Include="Source\AppContext.h" />
+    <ClInclude Include="Source\UI\Pages\KernelResearch.h" />
+    <!-- Core 层 -->
+    <ClInclude Include="Source\Core\Configuration\ConfigurationManager.h" />
+    <ClInclude Include="Source\Core\Configuration\ServerEndpoints.h" />
+    <ClInclude Include="Source\Core\Module\ModuleService.h" />
+    <ClInclude Include="Source\Core\Auth\AuthService.h" />
+    <!-- Models 层 -->
+    <ClInclude Include="Source\Models\CoreModels.h" />
+    <!-- Platform 层 -->
+    <ClInclude Include="Platform\AegisCoreClient.h" />
+    <!-- Services 层 -->
+    <ClInclude Include="Source\Services\IDriverService.h" />
+    <ClInclude Include="Source\Services\DriverServiceEnumImpl.h" />
+    <!-- UI 层 -->
+    <ClInclude Include="Source\UI\Pages\ChatPage.h" />
+    <ClInclude Include="Source\UI\Chat\ChatSession.h" />
+    <ClInclude Include="Source\UI\Chat\ChatWindow.h" />
+    <ClInclude Include="Source\UI\Pages\AccountPage.h" />
+    <ClInclude Include="Platform\ChatProtocol.h" />
+    <ClInclude Include="Source\UI\Pages\PageFactory.h" />
+    <ClInclude Include="Source\UI\Pages\PageRegistry.h" />
+    <ClInclude Include="Source\UI\Pages\CallbackPage.h" />
+    <ClInclude Include="Source\UI\Pages\ConsolePage.h" />
+    <ClInclude Include="Source\UI\Pages\DiskPage.h" />
+    <ClInclude Include="Source\UI\Pages\DriverPage.h" />
+    <ClInclude Include="Source\UI\Pages\FilePage.h" />
+    <ClInclude Include="Source\UI\Pages\HookLabPage.h" />
+    <ClInclude Include="Source\UI\Pages\HotKeysPage.h" />
+    <ClInclude Include="Source\UI\Pages\KernelInspectorPage.h" />
+    <ClInclude Include="Source\UI\Pages\KernelInspectorRefresh.h" />
+    <ClInclude Include="Source\UI\Pages\KernelInspectorData.h" />
+    <ClInclude Include="Source\UI\Pages\KernelInspectorPg.h" />
+    <ClInclude Include="Source\UI\Pages\HandleAccessData.h" />
+    <ClInclude Include="Source\UI\Pages\MemoryPage.h" />
+    <ClInclude Include="Source\UI\Pages\ModuleManagerPage.h" />
+    <ClInclude Include="Source\UI\Pages\ModuleRunPage.h" />
+    <ClInclude Include="Source\UI\Pages\MonitorPage.h" />
+    <ClInclude Include="Source\UI\Pages\PayloadPage.h" />
+    <ClInclude Include="Source\UI\Pages\RegistryPage.h" />
+    <ClInclude Include="Source\UI\Pages\ServicePage.h" />
+    <ClInclude Include="Source\UI\Pages\SettingsPage.h" />
+    <ClInclude Include="Source\UI\Pages\SnapshotLabPage.h" />
+    <ClInclude Include="Source\UI\Pages\TablePage.h" />
+    <ClInclude Include="Source\UI\Pages\TaskManagerPage.h" />
+    <ClInclude Include="Platform\ProcessEfficiency.h" />
+    <ClInclude Include="Platform\CpuUsageSampler.h" />
+    <ClInclude Include="Source\UI\Pages\WindowPage.h" />
+    <ClInclude Include="Source\UI\Pages\KernelResearchPage.h" />
+    <ClInclude Include="Source\UI\Pages\HotKeyFormat.h" />
+    <None Include="Source\Core\Runtime\Configuration.inc" />
+    <None Include="Source\Core\Runtime\PayloadShell.inc" />
+    <None Include="Source\Core\Runtime\ModuleRuntime.inc" />
+    <None Include="Source\UI\Pages\TaskManagerPage.cpp" />
+    <None Include="Source\UI\Pages\MonitorPage.cpp" />
+    <None Include="Source\UI\Pages\RegistryPage.cpp" />
+    <None Include="Source\UI\Pages\FilePage.cpp" />
+    <None Include="Source\UI\Pages\WindowPage.cpp" />
+    <None Include="Source\UI\Pages\DiskPage.cpp" />
+    <None Include="Source\UI\Pages\DriverPage.cpp" />
+    <None Include="Source\UI\Pages\ServicePage.cpp" />
+    <None Include="Source\UI\Pages\SettingsPage.cpp" />
+    <None Include="Source\UI\Pages\VisualPage.cpp" />
+    <None Include="Source\UI\Pages\MemoryPage.cpp" />
+    <None Include="Source\UI\Pages\TablePage.cpp" />
+    <None Include="Source\UI\Pages\CallbackPage.cpp" />
+    <None Include="Source\UI\Pages\PayloadPage.cpp" />
+    <None Include="Source\UI\Pages\ModuleRunPage.cpp" />
+    <None Include="Source\UI\Pages\ConsolePage.cpp" />
+    <None Include="Source\UI\Pages\ChatPage.cpp" />
+    <None Include="Source\UI\Pages\AccountPage.cpp" />
+    <None Include="Source\UI\Pages\ModuleManagerPage.cpp" />
+    <None Include="Source\UI\Pages\KernelInspectorPage.cpp" />
+    <None Include="Source\UI\Pages\HookLabPage.cpp" />
+    <None Include="Source\UI\Pages\HotKeysPage.cpp" />
+    <None Include="Source\UI\Pages\KernelResearchPage.cpp" />
+    <None Include="Source\UI\Pages\NetworkPage.cpp" />
+    <None Include="Source\UI\Pages\SnapshotLabPage.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="resource.h" />
+    <ClInclude Include="Platform\AegisDiskCall.h" />
+    <ClInclude Include="Platform\UserSecurityInfo.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ResourceCompile Include="AegisNT.rc" />
+  </ItemGroup>
+  <ItemGroup>
+    <Image Include="Data\Windows.ico" />
+  </ItemGroup>
+  <ItemGroup>
+    <QtRcc Include="Data\translations.qrc" />
+    <QtMoc Include="Source\UI\Common\Base\PageBase.h" />
+    <QtMoc Include="Source\UI\Common\Widgets\RefreshControl.h" />
+    <QtMoc Include="Source\UI\Common\Widgets\DynamicIsland.h" />
+    <QtMoc Include="Source\UI\Common\Widgets\DebouncedSearchEdit.h" />
+    <QtMoc Include="Source\Services\MusicLyricsService.h" />
+    <QtMoc Include="Platform\NetEaseMusicBridge\CloudMusicMemoryReader.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="Data\Config.json">
+      <CopyToOutputDirectory>Never</CopyToOutputDirectory>
+    </Content>
+    <Content Include="Data\en_US.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="Data\zh_CN.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <ImportGroup Condition="Exists('$(QtMsBuild)\qt.targets')">
+    <Import Project="$(QtMsBuild)\qt.targets" />
+  </ImportGroup>
+  <ItemDefinitionGroup>
+    <Link>
+      <AdditionalDependencies>d3d11.lib;dxgi.lib;d2d1.lib;dwrite.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ImportGroup Label="ExtensionTargets">
+  </ImportGroup>
+  <Target Name="CheckDebugUiDependencies" BeforeTargets="PrepareForBuild" Condition="'$(Configuration)|$(Platform)' == 'Debug|x64'">
+    <Error Condition="!Exists('$(AegisDebugDependenciesDir)\lib\QFluentd.lib') or !Exists('$(AegisDebugDependenciesDir)\lib\QWKCored.lib') or !Exists('$(AegisDebugDependenciesDir)\lib\QWKWidgetsd.lib')"
+           Text="Debug UI libraries are missing. Run build_debug.cmd deps, or set AegisDebugDependenciesDir to a Debug QFluent/QWindowKit installation." />
+  </Target>
+  <Target Name="DeployDebugRuntime" AfterTargets="Build" Condition="'$(Configuration)|$(Platform)' == 'Debug|x64'">
+    <ItemGroup>
+      <DebugOpenSslRuntime Include="D:\OpenSSL-Win64\bin\libssl-*-x64.dll;D:\OpenSSL-Win64\bin\libcrypto-*-x64.dll" />
+    </ItemGroup>
+    <Copy SourceFiles="$(AegisDebugDependenciesDir)\bin\QFluentd.dll;$(AegisDebugDependenciesDir)\bin\QWKCored.dll;$(AegisDebugDependenciesDir)\bin\QWKWidgetsd.dll" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(DebugOpenSslRuntime)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+    <Exec Command="&quot;$(QtInstall)\bin\windeployqt.exe&quot; --debug --no-translations --no-compiler-runtime --dir &quot;$(OutDir).&quot; &quot;$(TargetPath)&quot; &quot;$(AegisDebugDependenciesDir)\bin\QFluentd.dll&quot;" />
+  </Target>
+  <Target Name="DeployQWindowKit" AfterTargets="Build" Condition="'$(Configuration)|$(Platform)' == 'Release|x64'">
+    <Copy SourceFiles="D:\Qt\6.7.3\msvc2022_64\bin\QWKCore.dll;D:\Qt\6.7.3\msvc2022_64\bin\QWKWidgets.dll" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
+  <Target Name="DeployInitialConfiguration" AfterTargets="Build">
+    <MakeDir Directories="$(OutDir)Data" Condition="!Exists('$(OutDir)Data')" />
+    <Copy SourceFiles="$(ProjectDir)Data\Config.json" DestinationFiles="$(OutDir)Data\Config.json" Condition="!Exists('$(OutDir)Data\Config.json')" />
+  </Target>
+  <Target Name="BuildKernelDebuggerHelper" AfterTargets="Build" Condition="'$(AegisStartupIntegration)' != 'true' and '$(AegisBuildDebugger)' != 'false'">
+    <Exec Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(ProjectDir)build_debugger.ps1&quot; -OutputDirectory &quot;$(OutDir)Debugger&quot;" />
+  </Target>
+  <Target Name="PreserveUserConfiguration" BeforeTargets="IncrementalClean" Condition="Exists('$(OutDir)Data\Config.json')">
+    <MakeDir Directories="$(IntDir)PreservedData" />
+    <Copy SourceFiles="$(OutDir)Data\Config.json" DestinationFiles="$(IntDir)PreservedData\Config.json" />
+  </Target>
+  <Target Name="RestoreUserConfiguration" AfterTargets="IncrementalClean" Condition="Exists('$(IntDir)PreservedData\Config.json')">
+    <MakeDir Directories="$(OutDir)Data" Condition="!Exists('$(OutDir)Data')" />
+    <Copy SourceFiles="$(IntDir)PreservedData\Config.json" DestinationFiles="$(OutDir)Data\Config.json" />
+    <Delete Files="$(IntDir)PreservedData\Config.json" />
+  </Target>
+  <Target Name="DeployQtTlsBackend" AfterTargets="Build" Condition="'$(Configuration)|$(Platform)' == 'Release|x64'">
+    <MakeDir Directories="$(OutDir)tls" Condition="!Exists('$(OutDir)tls')" />
+    <Copy SourceFiles="D:\Qt\6.7.3\msvc2022_64\plugins\tls\qschannelbackend.dll"
+          DestinationFiles="$(OutDir)tls\qschannelbackend.dll"
+          SkipUnchangedFiles="true" />
+  </Target>
+</Project>

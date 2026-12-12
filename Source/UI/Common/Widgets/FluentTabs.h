@@ -4,7 +4,7 @@
 #include <QVBoxLayout>
 
 namespace AegisNT {
-// QFluent's tab strip and Qt's page stack keep the same pages in both renderers.
+// QFluent 的选项卡条和 Qt 的页面堆栈在两个渲染器中保留相同的页面。
 class FluentTabs : public QWidget {
 public:
     explicit FluentTabs(QWidget *parent = nullptr) : QWidget(parent) {

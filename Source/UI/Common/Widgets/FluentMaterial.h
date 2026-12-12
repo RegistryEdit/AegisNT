@@ -91,8 +91,8 @@ inline const char *ControlRole(QWidget *Widget) {
     return "surface";
   if (!qobject_cast<QPushButton *>(Widget) && !qobject_cast<QToolButton *>(Widget))
     return nullptr;
-  // These controls already carry semantic or deliberately transparent fills.
-  // Leave their own sources, icon padding and checked/primary states intact.
+  // 这些控件已经带有语义或故意透明的填充。
+  // 保持其自己的源、图标填充和选中/主要状态不变。
   const QByteArray Class = Widget->metaObject()->className();
   if (Class.contains("Primary") || Class.contains("Transparent") ||
       Class.contains("Toggle") || Class.contains("Hyperlink") ||
@@ -103,8 +103,8 @@ inline const char *ControlRole(QWidget *Widget) {
   return "button";
 }
 
-// Appended to the widget's existing QFluent composition. Returning an empty
-// suffix restores its original source when the material changes away from glass.
+// 附加到小部件的现有 QFluent 组合。返回一个空的
+// 后缀会恢复其原始来源。
 class MaterialStyleSheet final : public StyleSheetBase {
 public:
   explicit MaterialStyleSheet(QWidget *Widget) : Target(Widget) {}
@@ -234,8 +234,8 @@ public:
         QAbstractButton[AegisGlassControlRole="button"]:disabled { background: %1; color: %6; }
       )QSS").arg(Input, Border, Text, Hover, Pressed, Muted, TopRim);
     }
-    // Use a property plus the concrete class name so QFluent's own focused
-    // LineEdit[transparent=...] selectors cannot outrank the appended rule.
+    // 使用属性加上具体类名，以便 QFluent 自己关注
+    // LineEdit[transparent=...] 选择器的排名不能超过附加规则。
     QStringList Inputs, Hovered, Focused, Disabled;
     for (const char *Class : {"QLineEdit", "QTextEdit", "QPlainTextEdit", "QAbstractSpinBox",
                              "QKeySequenceEdit", "QComboBox", "ComboBox"}) {
@@ -302,8 +302,8 @@ public:
     const char *Role = ControlRole(Target);
     if (!Role)
       return;
-    // Native adapters register on Polish/Show. Do not pre-empt that first
-    // registration by making an unpolished editor look already styled.
+    // 本机适配器在 Polish/Show 上注册。不要先发制人
+    // 注册，使未经修饰的编辑器看起来已经有样式。
     if (!StyleSheet::isRegistered(Target) &&
         !Target->testAttribute(Qt::WA_WState_Polished) &&
         QByteArray(Role) != "viewport" && QByteArray(Role) != "surface")
@@ -333,8 +333,8 @@ public:
     if (!Registered)
       StyleSheet::registerWidget(Target, std::make_shared<LiteralStyleSheet>(Target->styleSheet()));
     auto Source = StyleSheet::source(Target);
-    // Reattachment also repairs a source replaced by a QFluent re-register.
-    // Keep one suffix, and always place it after caller custom rules.
+    // 重新附加还修复由 QFluent 重新注册替换的源。
+    // 保留一个后缀，并始终将其放在调用者自定义规则之后。
     Source->remove(Suffix);
     if (CallerStyle)
       Source->add(CallerStyle);
@@ -363,8 +363,8 @@ public:
           Restored.setResolveMask(OriginalResolveMask);
           Target->setPalette(Restored);
         } else {
-          // Clearing the override inherits the current theme, not the palette
-          // that happened to be active before glass was enabled.
+          // 清除覆盖继承当前主题，而不是调色板
+          // 在启用玻璃之前恰好处于活动状态。
           Target->setPalette(QPalette{});
         }
         Target->setAutoFillBackground(OriginalAutoFill);
@@ -422,8 +422,8 @@ inline void RefreshTree(QWidget *Root) {
     StillGlass = StillGlass || IsGlass(Child);
   }
   if (!StillGlass) {
-    // An exit from glass receives one restoration pass. Normal windows then
-    // stop scheduling full descendant walks on theme/backdrop notifications.
+    // 玻璃出口接收一张恢复通道。那么正常的窗口
+    // 停止在主题/背景通知上安排完整的后代行走。
     Root->setProperty("AegisGlassRefreshRequired", false);
     for (QWidget *Child : Children)
       if (Child->property("AegisGlassRefreshRequired").toBool())
@@ -496,4 +496,4 @@ inline void Install(QApplication &Application) {
   Application.installEventFilter(new MaterialFilter(&Application));
 }
 
-} // namespace AegisNT::FluentMaterial
+} // 命名空间 AegisNT::FluentMaterial

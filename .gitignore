@@ -1,13 +1,66 @@
 # Standard repository profile.
-# Apply this file at the root of the public standard-version repository.
-# The default deny rule keeps premium drivers, modules, license-server code,
-# and premium UI sources out even if the profile is copied into the full tree.
+# Activate from the AegisNT workspace root with:
+#   Copy-Item .gitignore.standard .gitignore -Force
+#
+# Keep the ordinary source tree and root project files. Exclude premium-only
+# trees, generated output, test artifacts, local state, and the ImGui render
+# core selected out of the public edition.
 
-*
-!/.gitignore
-!/CMakeLists.txt
-!/Main.cpp
-!/README.md
-!/Source/
-!/Source/**
+/Drivers/*
+!/Drivers/.gitkeep
+/LicenseServer/
+/Tools/
+/cmake/
+/Installer/
+/Tests/
+/Bin/
+/out/
+/AegisNT/
+/x64/
+/.vs/
+**/.vs/
+/.idea/
+/.agents/
+/AGENTS.md
+*.user
+*.aps
+nul
 
+**/Bin/
+**/bin/
+**/Obj/
+**/obj/
+**/x64/
+**/__pycache__/
+**/Diagnostics/
+/Platform/NetEaseMusicBridge/Diagnostics/
+**/TestResults/
+**/coverage/
+
+/Source/UI/Common/Widgets/ImGuiFrameRenderer.h
+/Source/UI/Common/Widgets/ImGuiFrameRenderer.inl
+/Source/UI/Common/Widgets/MsdfGlyphImage.h
+
+*.obj
+*.pdb
+*.ipdb
+*.iobj
+*.ilk
+*.lib
+*.exp
+*.tlog
+*.log
+*.dmp
+*.etl
+*.trx
+*.coverage
+*.coveragexml
+
+/.gitignore.premium
+/.gitignore.standard
+.env
+.env.*
+!.env.example
+/.tmp_*
+__pycache__/
+*.py[cod]

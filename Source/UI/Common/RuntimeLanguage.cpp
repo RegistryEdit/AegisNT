@@ -20,6 +20,7 @@
 #include <QTabBar>
 #include <QTableWidget>
 #include <QStyleOptionViewItem>
+#include <QWindow>
 #include <QSet>
 #include <QIdentityProxyModel>
 #include <QItemSelectionModel>
@@ -67,9 +68,9 @@ struct TranslationCatalog {
     QJsonObject Source;
     QHash<QString, QString> Reverse;
     QList<TranslationPattern> Patterns;
-    // Kernel results contain many distinct paths and addresses. Evict the
-    // least recently used entry instead of flushing every visible cell when
-    // the old 4096-entry limit is crossed.
+    // 内核结果包含许多不同的路径和地址。驱逐
+    // 最近最少使用的条目，而不是刷新每个可见单元格
+    // 旧的 4096 条目限制已被突破。
     QCache<QString, QString> Cache{2 * 1024 * 1024};
     QCache<QString, QString> FragmentCache{128 * 1024};
 
@@ -233,7 +234,7 @@ void TranslateCombo(ComboType *Combo) {
 }
 
 void TranslateObject(QObject *Object, bool RefreshManagedText = false) {
-    // Caption metadata is separate from memory values, addresses and script text.
+    // 字幕元数据与内存值、地址和脚本文本分开。
     if (auto *View = qobject_cast<QAbstractItemView *>(Object)) {
         const auto Headers = View->property("LanguageHeaderSources").toStringList();
         if (auto *Model = View->model(); Model && !Headers.isEmpty())
@@ -309,8 +310,8 @@ void TranslateObject(QObject *Object, bool RefreshManagedText = false) {
 
 void TranslateSubtree(QObject *Root, bool VisibleOnly, bool RefreshManagedText = false,
                       bool LayoutOnly = false, bool DeferHiddenPages = false) {
-    // Views translate headers and displayed cells themselves. Their internal
-    // models, delegates and selection objects are not caption subtrees.
+    // 视图翻译标题并显示单元格本身。他们的内部
+    // 模型、委托和选择对象不是标题子树。
     if (qobject_cast<QAbstractItemModel *>(Root) ||
         qobject_cast<QAbstractItemDelegate *>(Root) ||
         qobject_cast<QItemSelectionModel *>(Root)) return;
@@ -545,8 +546,8 @@ bool RuntimeLanguageFilter::eventFilter(QObject *Watched, QEvent *Event) {
         QueueLanguageRefresh(Watched, LanguageRefreshScope::VisibleTree); break;
     case QEvent::LayoutRequest:
         if (const auto *Widget = qobject_cast<QWidget *>(Watched); Widget && Widget->isVisible()) {
-            // These pages update dynamic captions with SetLocalizedText.
-            // Data refresh/resize must not retraverse every control on them.
+            // 这些页面使用 SetLocalizedText 更新动态标题。
+            // 数据刷新/调整大小不得重新遍历其上的每个控件。
             for (auto *Owner = Watched; Owner; Owner = Owner->parent())
                 if (Owner->property("LanguageManagedLayout").toBool()) return false;
             QueueLanguageRefresh(Watched, LanguageRefreshScope::LayoutTree);
@@ -580,6 +581,16 @@ static void ApplyLanguage(const QString &Language, bool DeferHiddenPages) {
             if (Window->parentWidget() && (!DeferHiddenPages || !Window->isVisible())) continue;
             TranslateSubtree(Window, false, true, false, DeferHiddenPages);
         }
+    }
+    // 桌面覆盖是 QWindows，因此上面的仅小部件树刷新
+    // 无法提供动态标签更新。
+    for (QWindow *Window : QGuiApplication::allWindows()) {
+        if (!Window ||
+            (Window->objectName() != QLatin1String("DynamicIslandOverlay") &&
+             Window->objectName() != QLatin1String("VisualModuleListOverlay")))
+            continue;
+        QEvent Change(QEvent::LanguageChange);
+        QCoreApplication::sendEvent(Window, &Change);
     }
 }
 

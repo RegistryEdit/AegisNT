@@ -1,0 +1,21 @@
+{
+    "schema":  1,
+    "asmjit":  {
+                   "commit":  "c87860217e43e2a06060fcaae5b468f6a55b9963",
+                   "sha256":  "9d1fa350c1595ea473667ab68f9921b67ee540b63a7ccdbb320e7565d4177ea9",
+                   "url":  "https://codeload.github.com/asmjit/asmjit/zip/c87860217e43e2a06060fcaae5b468f6a55b9963",
+                   "license":  "asmjit/LICENSE.md"
+               },
+    "asmtk":  {
+                  "commit":  "1261a46fabb0b353be1f52ff77b0245aa9c170f4",
+                  "sha256":  "3b4e1061bc7ba02cc33233a04e93b7228e3f9bceaeb80d84fe819c4f6a23e575",
+                  "url":  "https://codeload.github.com/asmjit/asmtk/zip/1261a46fabb0b353be1f52ff77b0245aa9c170f4",
+                  "license":  "asmtk/LICENSE.md"
+              },
+    "lua":  {
+                "version":  "5.3.6",
+                "sha256":  "fc5fd69bb8736323f026672b1b7235da613d7177e72558893a0bdcd320466d60",
+                "url":  "https://www.lua.org/ftp/lua-5.3.6.tar.gz",
+                "license":  "lua-5.3.6/doc/readme.html"
+            }
+}

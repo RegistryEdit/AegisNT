@@ -557,7 +557,7 @@ Renderer *SharedRenderer() {
   auto *Application = QCoreApplication::instance();
   if (!Application || QThread::currentThread() != Application->thread())
     return nullptr;
-  // QPointer 在 QApplication 销毁时清空，GL 资源在 Qt 平台插件退出前释放。
+  // ZZKEEP0010370000ZZ 在 ZZKEEP0010370001ZZ 销毁时清空，GL 资源在 ZZKEEP0010370002ZZ 平台插件退出前释放。
   static QPointer<Renderer> Instance;
   if (!Instance)
     Instance = new Renderer(Application);

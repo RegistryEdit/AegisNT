@@ -74,7 +74,7 @@ inline void RefreshSurfaces(QWidget *Root) {
 
 } // 命名空间 LiquidGlass
 
-// 普通边框与 QFluent 卡片共用 QWidget 镜片，材质由共享 OpenGL 渲染器生成。
+// 普通边框与 ZZKEEP0010400000ZZ 卡片共用 ZZKEEP0010400001ZZ 镜片，材质由共享 ZZKEEP0010400002ZZ 渲染器生成。
 template <class Base>
 class LiquidGlassSurface : public Base {
 public:
